@@ -773,6 +773,10 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private var configUpdatePending = false
     private var selectSchemaTimedOut = false
 
+    // The user directory also holds the generated schemas. Clear it under configSemaphore,
+    // even if another update is already deploying when the request arrives.
+    private var userDataClearPending = false
+
     // RIME rejects input while deploying, so keys typed meanwhile are typed once it's done. Only
     // keypresses are held, as they all go through RIME and so are replayed in order
     private val keysWhileLoading = mutableListOf<Event>()
@@ -812,7 +816,22 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             var timedOut: Configuration? = null
             try {
                 // Checked within try, so that a loading state from a previous update still ends
-                if(editingState.active) return@launch
+                val clearHistory = userDataClearPending
+                if(editingState.active && !clearHistory) return@launch
+
+                if(clearHistory) {
+                    // Hold new keys and finish any input already sent to RIME before shutdown.
+                    // A Boshiamy space, for example, can take several calls under keyLock.
+                    rimeLoading.value = true
+                    keyLock.withLock { rime.clearComposition() }
+                    userDataClearPending = false
+
+                    // When typing in another language, clear now and configure on the next start.
+                    if(!helper.isImeActive(this@ChineseIME) || layoutHint == null) {
+                        clearUserData(null)
+                        return@launch
+                    }
+                }
 
                 val settings = Settings.getInstance().current
                 val locale = settings.mLocale
@@ -870,18 +889,20 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     boshiamyTableRevision = if(isBoshiamy) ChineseBoshiamy.tableRevision.value else null
                 )
                 // Closing the editor and restoring the input connection can request the same
-                // update twice. Don't start another three-minute wait for a queued duplicate.
-                if(config == previousTimeout && selectSchemaTimedOut) return@launch
-                if (config != prevConfiguration) {
+                // update twice. A history clear still needs to run after a timed-out deployment.
+                if(!clearHistory && config == previousTimeout && selectSchemaTimedOut) return@launch
+                if (clearHistory || config != prevConfiguration) {
                     rimeLoading.value = true
                     boshiamyEdit?.replayed = false
                     selectSchemaTimedOut = false
-                    // Kept on the main thread, where clearing the history deletes the directory
-                    // this writes to, so that the two can't overlap
-                    writeCustomizationFile(config)
-                    rime.deploy()
+                    if(clearHistory) {
+                        clearUserData(config)
+                    } else {
+                        writeCustomizationFile(config)
+                        rime.deploy()
+                    }
 
-                    // deploy() returns while RIME is still building in the background, during
+                    // Startup and deployment return while RIME is building in the background, during
                     // which it rejects all input. The first build can take a while on a phone,
                     // so keep waiting with the loading indicator shown. Past the deadline RIME
                     // is assumed to be broken, so typing isn't held back forever
@@ -1244,14 +1265,24 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     override fun clearUserHistoryDictionaries() {
         Log.d(TAG, "Clearing Chinese dictionary...")
 
-        coroScope.launch {
-            rime.shutdown()
-            getUser(helper.context).let {
-                it.deleteRecursively()
-                it.mkdirs()
-            }
-            rime.startup(false)
-            prevConfiguration = null
+        userDataClearPending = true
+        updateConfig()
+    }
+
+    private fun clearUserData(config: Configuration?) {
+        prevConfiguration = null
+        rime.shutdown()
+        try {
+            val user = getUser(helper.context)
+            user.deleteRecursively()
+            user.mkdirs()
+
+            // Even startup(false) can start building an empty directory immediately. RIME
+            // must see the schema list, dictionary and settings on its first read.
+            if(config != null) writeCustomizationFile(config)
+        } finally {
+            // startup(true) starts the same full build as deploy(), without a second restart.
+            rime.startup(config != null)
         }
     }
 
