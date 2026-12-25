@@ -317,6 +317,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private var editingState = EditingState.NotEditing
 
     companion object {
+        // The editor forwards only the word and its index. RIME candidates start at zero.
+        private const val BoshiamyTableNoticeIndex = SuggestedWordInfo.NOT_AN_INDEX
+
         @JvmStatic
         private val StrokeTransformation = mapOf(
             'h' to '⼀',
@@ -478,9 +481,15 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             1,
             null,
             SuggestedWordInfo.NOT_AN_INDEX,
-            SuggestedWordInfo.NOT_A_CONFIDENCE
+            SuggestedWordInfo.NOT_A_CONFIDENCE,
+            BoshiamyTableNoticeIndex,
+            null
         ))
         showSuggestionStrip(SuggestedWords(notice, notice, null, false, false, false, 0, 0, 0))
+    }
+
+    private fun openBoshiamyTableSettings() {
+        SettingsActivity.openToNavDest(helper.context, ChineseIMESettings.menu.navPath)
     }
 
     // Editing replays a single code. A sixth key would commit into the editor itself,
@@ -524,6 +533,14 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     override fun onFinishEdit(string: String, candidateWord: String?, candidateIndex: Int?) {
         if(!editingState.active) return
         updateEditJob?.cancel()
+
+        if(isBoshiamy && candidateIndex == BoshiamyTableNoticeIndex) {
+            editingState = EditingState.NotEditing
+            waitingToSelect = null
+            interruptInput()
+            openBoshiamyTableSettings()
+            return
+        }
 
         if(isBoshiamy && prevConfiguration?.boshiamyTableRevision != ChineseBoshiamy.tableRevision.value) {
             // Restoring the app's input connection can start a deployment. Replay only after
@@ -1034,9 +1051,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 val suggestion = event.mSuggestedWordInfo ?: return
                 if (suggestion.isKindOf(SuggestedWordInfo.KIND_UNDO)) {
                     connect?.commitText(suggestion.word, 1)
-                } else if (isBoshiamyTableMissing) {
-                    // The only suggestion is the notice to import a table
-                    SettingsActivity.openToNavDest(helper.context, ChineseIMESettings.menu.navPath)
+                } else if (isBoshiamy && suggestion.mCandidateIndex == BoshiamyTableNoticeIndex) {
+                    openBoshiamyTableSettings()
                 } else {
                     coroScope.launch {
                         if(!rime.selectCandidate(suggestion.mCandidateIndex)) {
