@@ -56,6 +56,7 @@ import org.futo.inputmethod.latin.uix.PreEditListener
 import org.futo.inputmethod.latin.uix.SettingsKey
 import org.futo.inputmethod.latin.uix.actions.throwIfDebug
 import org.futo.inputmethod.latin.uix.getSetting
+import org.futo.inputmethod.latin.uix.isDirectBootUnlocked
 import org.futo.inputmethod.latin.uix.namePreferenceKeyFor
 import org.futo.inputmethod.latin.uix.preferenceKeyFor
 import org.futo.inputmethod.latin.uix.setSetting
@@ -70,6 +71,7 @@ import org.futo.inputmethod.latin.utils.ZipFileHelper
 import org.futo.inputmethod.latin.utils.toEnumOrNull
 import org.futo.inputmethod.v2keyboard.KeyboardLayoutSetV2
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
@@ -280,7 +282,6 @@ private object GlyphCoverage {
 }
 
 class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAccessor, PreEditListener {
-    private val TAG = "ChineseIME (rime)"
 
     private val rime: Rime
     private val connect get() = helper.getCurrentInputConnection()
@@ -317,6 +318,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private var editingState = EditingState.NotEditing
 
     companion object {
+        private const val TAG = "ChineseIME (rime)"
+
         // The editor forwards only the word and its index. RIME candidates start at zero.
         private const val BoshiamyTableNoticeIndex = SuggestedWordInfo.NOT_AN_INDEX
 
@@ -338,6 +341,37 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
         @JvmStatic
         fun getUser(context: Context) = File(getRimeDir(context), "user")
+
+        // Keep the request outside both the directory being deleted and keyboard backups.
+        private fun pendingClear(context: Context) = File(context.noBackupFilesDir, "clear-rime-history")
+
+        internal fun recordHistoryClear(context: Context): Boolean = try {
+            pendingClear(context).createNewFile()
+            true // An earlier request may already have created the file.
+        } catch(e: IOException) {
+            Log.e(TAG, "Could not record the pending history clear", e)
+            false
+        }
+
+        private fun deleteHistory(context: Context, user: File): Boolean {
+            if(!user.deleteRecursively()) {
+                Log.e(TAG, "Could not finish clearing Chinese history")
+                return false
+            }
+            val marker = pendingClear(context)
+            return !marker.exists() || marker.delete()
+        }
+
+        internal fun retryHistoryClear(context: Context, runningIme: IMEInterface?) {
+            if(!pendingClear(context).exists()) return
+            if(runningIme != null) {
+                runningIme.clearUserHistoryDictionaries()
+            } else {
+                // Before RIME starts we can finish the deletion without starting a deployment.
+                val dir = context.getExternalFilesDir("rime") ?: return
+                deleteHistory(context, File(dir, "user"))
+            }
+        }
 
         val PreviouslyExtractedDictionaryName = SettingsKey(
             stringPreferencesKey("ChineseDictionaryExtractedValue"),
@@ -389,6 +423,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         if(!shared.exists() || !user.exists()) {
             shared.mkdirs()
             user.mkdirs()
+        }
+
+        // A process stop during the rebuild after a clear can leave an empty compiled table.
+        // RIME aborts when mapping a zero-length file, but can rebuild a missing one.
+        File(user, "build").listFiles()?.forEach { file ->
+            if(file.extension == "bin" && file.isFile && file.length() == 0L) file.delete()
         }
 
         rime = Rime(shared.path, user.path, helper.context.packageName)
@@ -650,6 +690,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }.launchIn(coroScope)
 
     override fun onCreate() {
+        // Storage might have been unavailable when the service tried to finish a clear.
+        userDataClearPending = helper.context.isDirectBootUnlocked && pendingClear(helper.context).exists()
         if (!rime.startup(false))
             Log.e(TAG, "Error occurred!")
         subscribeToRimeMessage()
@@ -824,7 +866,6 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     // A Boshiamy space, for example, can take several calls under keyLock.
                     rimeLoading.value = true
                     keyLock.withLock { rime.clearComposition() }
-                    userDataClearPending = false
 
                     // When typing in another language, clear now and configure on the next start.
                     if(!helper.isImeActive(this@ChineseIME) || layoutHint == null) {
@@ -1274,7 +1315,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         rime.shutdown()
         try {
             val user = getUser(helper.context)
-            user.deleteRecursively()
+            userDataClearPending = !deleteHistory(helper.context, user)
             user.mkdirs()
 
             // Even startup(false) can start building an empty directory immediately. RIME

@@ -114,6 +114,7 @@ class IMEManager(
 
     private var created = false
     fun onCreate() {
+        if(service.isDirectBootUnlocked) ChineseIME.retryHistoryClear(service, null)
         created = true
         imes.forEach { it.value.onCreate() }
     }
@@ -124,6 +125,7 @@ class IMEManager(
     }
 
     fun onDeviceUnlocked() {
+        ChineseIME.retryHistoryClear(service, imes[IMEKind.Chinese])
         imes.forEach { it.value.onDeviceUnlocked() }
     }
 
@@ -152,6 +154,9 @@ class IMEManager(
         if(!helper.context.isDirectBootUnlocked) return
 
         val imesToClear = service.getSetting(ImesEverUsedWithDictionaryPersonalization)
+        // Chinese history deletion can be queued behind a deployment. Persist the request
+        // before forgetting which dictionaries were used, and keep the old record on failure.
+        val keepChinese = IMEKind.Chinese.name in imesToClear && !ChineseIME.recordHistoryClear(service)
         IMEKind.entries.forEach { kind ->
             if(imesToClear.contains(kind.name)) {
                 imes.getOrPut(kind) {
@@ -161,7 +166,8 @@ class IMEManager(
                 }.clearUserHistoryDictionaries()
             }
         }
-        service.deferSetSetting(service, ImesEverUsedWithDictionaryPersonalization.key, emptySet())
+        val remaining = if(keepChinese) setOf(IMEKind.Chinese.name) else emptySet()
+        service.deferSetSetting(service, ImesEverUsedWithDictionaryPersonalization.key, remaining)
     }
 
     private var currentActionInputTransactionIME: ActionInputTransactionIME? = null
