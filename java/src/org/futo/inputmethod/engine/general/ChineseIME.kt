@@ -17,7 +17,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import icu.astronot233.rime.DeployStage
 import icu.astronot233.rime.Rime
 import icu.astronot233.rime.RimeMessage
-import icu.astronot233.rime.RimeSchema
 import icu.astronot233.rime.SyncStage
 import icu.astronot233.rime.X11Keys.XK_BackSpace
 import icu.astronot233.rime.X11Keys.XK_Linefeed
@@ -33,7 +32,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import org.futo.inputmethod.engine.ExpandableSuggestionBarConfiguration
 import org.futo.inputmethod.engine.GlobalIMEMessage
 import org.futo.inputmethod.engine.IMEHelper
@@ -58,6 +59,7 @@ import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.namePreferenceKeyFor
 import org.futo.inputmethod.latin.uix.preferenceKeyFor
 import org.futo.inputmethod.latin.uix.setSetting
+import org.futo.inputmethod.latin.uix.settings.SettingsActivity
 import org.futo.inputmethod.latin.uix.settings.CollapsibleSection
 import org.futo.inputmethod.latin.uix.settings.DropDownPickerSettingItem
 import org.futo.inputmethod.latin.uix.settings.SettingToggleRaw
@@ -149,7 +151,6 @@ object ChineseIMESettings {
         ""
     )
 
-    var schemaList: List<RimeSchema> = emptyList()
     val menu = UserSettingsMenu(
         title = R.string.chinese_settings_title,
         searchTags = R.string.chinese_setting_search_tags,
@@ -209,6 +210,10 @@ object ChineseIMESettings {
                     }
                 }
 
+            },
+
+            UserSetting(R.string.chinese_setting_boshiamy_table) {
+                ChineseBoshiamyTableSetting()
             },
 
         )
@@ -289,6 +294,14 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     override fun getLoadingState(): MutableState<Boolean>? = rimeLoading
 
     private val isZhuyin get() = layoutHint == "zhuyin"
+    private val isBoshiamy get() = layoutHint == "boshiamy"
+
+    // Boshiamy has no candidates until the user imports a table
+    private val isBoshiamyTableMissing get() =
+        isBoshiamy && !ChineseBoshiamy.hasTable(helper.context)
+
+    // Keys the preedit editor accepts besides letters
+    private val editableKeys get() = if(isBoshiamy) ChineseBoshiamy.CodeKeys else ""
 
     private val currentTransformation get() = when(layoutHint) {
         "stroke" -> StrokeTransformation
@@ -304,6 +317,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private var editingState = EditingState.NotEditing
 
     companion object {
+        // The editor forwards only the word and its index. RIME candidates start at zero.
+        private const val BoshiamyTableNoticeIndex = SuggestedWordInfo.NOT_AN_INDEX
+
         @JvmStatic
         private val StrokeTransformation = mapOf(
             'h' to '⼀',
@@ -405,11 +421,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             DeployStage.Startup -> Log.i(TAG, "Deploy: Startup")
             DeployStage.Success -> {
                 Log.i(TAG, "Deploy: Success")
-                coroScope.launch {
-                    ChineseIMESettings.schemaList = rime.getSchemata().also {
-                        Log.d(TAG, "Schemas: ${it.joinToString { it.toString() }} ")
-                    }
-                }
+                // The native build is still running. Querying the schema list here can cache
+                // the old default.yaml before RIME has registered a newly added layout.
 
                 // Deployment took longer than updateConfig waited, apply the configuration now
                 if(selectSchemaTimedOut) {
@@ -441,18 +454,61 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         val notEditing = editingState == EditingState.NotEditing
         if(ped.isEmpty() && notEditing) { rawInput.clear() }
 
+        // Boshiamy's preedit is the code as typed. Typing past a full code commits it and starts
+        // the next one in the same key, so the raw input wouldn't be cleared in between
+        if(isBoshiamy && notEditing) rawInput.replace(ped.filter { it in ChineseBoshiamy.CodeKeys })
+
         helper.updateUiInputState(ped.isEmpty() && notEditing)
-        helper.setPreedit(FloatingPreEdit.build(ped, this, currentTransformation, rawInput.text))
+        helper.setPreedit(
+            FloatingPreEdit.build(ped, this, currentTransformation, rawInput.text, editableKeys)
+        )
+
+        // Shown from here, as the candidates stay empty and so don't get updated
+        if(isBoshiamyTableMissing) showBoshiamyTableNotice(ped.isNotEmpty())
     }.launchIn(coroScope)
 
+    /** Tells where to import a table, in place of the candidates there would be with one */
+    private fun showBoshiamyTableNotice(show: Boolean) {
+        if(!show) {
+            setNeutralSuggestionStrip()
+            return
+        }
+
+        val notice = arrayListOf(SuggestedWordInfo(
+            helper.context.getString(R.string.chinese_boshiamy_table_missing_notice),
+            "",
+            Int.MAX_VALUE,
+            1,
+            null,
+            SuggestedWordInfo.NOT_AN_INDEX,
+            SuggestedWordInfo.NOT_A_CONFIDENCE,
+            BoshiamyTableNoticeIndex,
+            null
+        ))
+        showSuggestionStrip(SuggestedWords(notice, notice, null, false, false, false, 0, 0, 0))
+    }
+
+    private fun openBoshiamyTableSettings() {
+        SettingsActivity.openToNavDest(helper.context, ChineseIMESettings.menu.navPath)
+    }
+
+    // Editing replays a single code. A sixth key would commit into the editor itself,
+    // triggering another replay of the same keys.
+    override val maxEditLength: Int
+        get() = if(isBoshiamy) ChineseBoshiamy.MaxCodeLength else Int.MAX_VALUE
+
     override fun onStartEdit() {
+        boshiamyEdit = null
         editingState = EditingState.Editing
     }
 
-    // This assumes that the only valid characters for input simulation are ASCII letters
-    // In particular, some characters like space will break the input by ending composition
-    // (Maybe there are other valid symbols potentially?)
+    // This assumes that the only valid characters for input simulation are ASCII letters, and
+    // Boshiamy's code keys. In particular, some characters like space will break the input by
+    // ending composition (Maybe there are other valid symbols potentially?)
     private fun safeguardInputStringForSimulation(input: String): String {
+        if(isBoshiamy) return input.lowercase().filter { it in ChineseBoshiamy.CodeKeys }
+            .take(ChineseBoshiamy.MaxCodeLength)
+
         var string = input
         string = string.filter { it in 'a'..'z' || it in 'A'..'Z' }
         return string
@@ -473,8 +529,41 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }
 
     private var waitingToSelect: Pair<String, Int>? = null
+    // Keep the confirmed code until the user changes or commits it. Another table can
+    // arrive immediately after a successful replay, replacing the entire RIME session.
+    private class BoshiamyEdit(val code: String, var replayed: Boolean = false)
+    private var boshiamyEdit: BoshiamyEdit? = null
+
     override fun onFinishEdit(string: String, candidateWord: String?, candidateIndex: Int?) {
         if(!editingState.active) return
+        updateEditJob?.cancel()
+
+        if(isBoshiamy && candidateIndex == BoshiamyTableNoticeIndex) {
+            editingState = EditingState.NotEditing
+            waitingToSelect = null
+            interruptInput()
+            openBoshiamyTableSettings()
+            return
+        }
+
+        if(isBoshiamy && prevConfiguration?.boshiamyTableRevision != ChineseBoshiamy.tableRevision.value) {
+            // Restoring the app's input connection can start a deployment. Replay only after
+            // it finishes, or the new session loses the edit and shows stale candidates.
+            editingState = EditingState.NotEditing
+            rimeLoading.value = true
+            setNeutralSuggestionStrip()
+            val code = if(candidateWord != null && candidateIndex != null && candidateIndex >= 0) {
+                // The tapped word belongs to the old table. Its index may now mean another word.
+                connect?.commitText(candidateWord, 1)
+                ""
+            } else {
+                safeguardInputStringForSimulation(string)
+            }
+            boshiamyEdit = BoshiamyEdit(code)
+            updateConfig()
+            return
+        }
+
         editingState = EditingState.Finishing
 
         coroScope.launch {
@@ -567,6 +656,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         subscribeToRimePreedit()
         subscribeToRimeCandidates()
 
+        ChineseBoshiamy.tableRevision.onEach {
+            // Use the normal, serialized deployment path. Restarting RIME here can interrupt
+            // an in-flight deployment, and other layouts don't need to reload this table.
+            if(isBoshiamy) updateConfig()
+        }.launchIn(coroScope)
+
         helper.lifecycleScope.launch {
             GlobalIMEMessage.collect { message ->
                 when(message) {
@@ -574,6 +669,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                         rime.shutdown()
                         rime.startup(false)
                         prevConfiguration = null
+
+                        updateConfig()
                     }
                     else -> {}
                 }
@@ -609,8 +706,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
                 return when (locale.country.uppercase()) {
                     "TW", "HK", "MO" -> false
-                    // Zhuyin is used in Taiwan, so default to traditional when unspecified
-                    "" -> !isZhuyin
+                    // Zhuyin and Boshiamy are used in Taiwan, so default to traditional when
+                    // unspecified
+                    "" -> !isZhuyin && !isBoshiamy
                     else -> true
                 }
             }
@@ -624,14 +722,17 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         val learning: Boolean,
         val simplification: Boolean,
         val autocorrect: Boolean,
-        val fuzzyMode: Set<ChineseIMESettings.FuzzyPinyinModes>
+        val fuzzyMode: Set<ChineseIMESettings.FuzzyPinyinModes>,
+        val boshiamyTableRevision: Long?
     )
     private var prevConfiguration: Configuration? = null
 
     private fun writeCustomizationFile(cfg: Configuration) {
         val schema = cfg.schema
         val isZhuyinSchema = schema == ChineseZhuyin.SchemaId
+        val isBoshiamySchema = schema == ChineseBoshiamy.SchemaId
         if(isZhuyinSchema) ChineseZhuyin.writeSchemaFiles(helper.context, getUser(helper.context))
+        if(isBoshiamySchema) ChineseBoshiamy.writeSchemaFiles(helper.context, getUser(helper.context))
 
         val file = File(getUser(helper.context), "${schema}.custom.yaml")
         val content = buildString {
@@ -639,7 +740,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
             // RIME's correction assumes a QWERTY layout, which zhuyin's keys don't follow
             appendLine("    translator/enable_correction: ${cfg.autocorrect && !isZhuyinSchema}")
-            appendLine("    translator/enable_user_dict: ${cfg.learning}")
+            // Boshiamy's candidates keep the order of the table
+            appendLine("    translator/enable_user_dict: ${cfg.learning && !isBoshiamySchema}")
 
             appendLine("    switches/+:")
             appendLine("        - name: futo_zh_simp")
@@ -675,7 +777,31 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     // keypresses are held, as they all go through RIME and so are replayed in order
     private val keysWhileLoading = mutableListOf<Event>()
 
-    private fun updateConfig() {
+    private suspend fun replayBoshiamyEdit(config: Configuration) {
+        val edit = boshiamyEdit ?: return
+        if(edit.replayed) return
+
+        // An import can publish a revision on IO before its collector runs on Main.
+        // Recheck after each RIME call, which can also suspend across a layout or field change.
+        fun ready(): Boolean {
+            if(configUpdatePending || boshiamyEdit !== edit || !isBoshiamy) return false
+            if(config.boshiamyTableRevision != ChineseBoshiamy.tableRevision.value) {
+                configUpdatePending = true
+                return false
+            }
+            return config == prevConfiguration
+        }
+
+        if(!ready()) return
+        rime.clearComposition()
+        if(!ready()) return
+        val replayed = edit.code.isEmpty() || rime.simulateKeySequence(edit.code)
+        if(ready() && replayed) {
+            edit.replayed = true
+        }
+    }
+
+    private fun updateConfig(previousTimeout: Configuration? = null) {
         coroScope.launch {
             if(!configSemaphore.tryAcquire()) {
                 // e.g. the layout changed while loading, apply it once the current update is done
@@ -683,6 +809,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 return@launch
             }
 
+            var timedOut: Configuration? = null
             try {
                 // Checked within try, so that a loading state from a previous update still ends
                 if(editingState.active) return@launch
@@ -715,6 +842,10 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                         ChineseZhuyin.SchemaId
                     }
 
+                    "boshiamy" -> {
+                        ChineseBoshiamy.SchemaId
+                    }
+
                     null -> {
                         return@launch
                     }
@@ -734,9 +865,17 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
                 val learning = settings.isPersonalizationEnabled
 
-                val config = Configuration(schema, learning, simplified, autocorrect, fuzzy)
+                val config = Configuration(
+                    schema, learning, simplified, autocorrect, fuzzy,
+                    boshiamyTableRevision = if(isBoshiamy) ChineseBoshiamy.tableRevision.value else null
+                )
+                // Closing the editor and restoring the input connection can request the same
+                // update twice. Don't start another three-minute wait for a queued duplicate.
+                if(config == previousTimeout && selectSchemaTimedOut) return@launch
                 if (config != prevConfiguration) {
                     rimeLoading.value = true
+                    boshiamyEdit?.replayed = false
+                    selectSchemaTimedOut = false
                     // Kept on the main thread, where clearing the history deletes the directory
                     // this writes to, so that the two can't overlap
                     writeCustomizationFile(config)
@@ -756,6 +895,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     if(!result) {
                         Log.e(TAG, "Failed to select schema 3 minutes after deployment!")
                         selectSchemaTimedOut = true
+                        timedOut = config
                     }
 
                     rime.setOption("simplification", simplified)
@@ -764,14 +904,18 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     // Only remember the configuration once applied, so that a failure is retried
                     if(result) prevConfiguration = config
                 }
+
+                replayBoshiamyEdit(config)
             } finally {
                 configSemaphore.release()
 
                 if(configUpdatePending) {
                     // Keep loading, as the held keys belong to the pending configuration
                     configUpdatePending = false
-                    updateConfig()
+                    updateConfig(timedOut)
                 } else {
+                    // A tapped candidate was already committed. Keep only actual edits for retry.
+                    if(boshiamyEdit?.code == "") boshiamyEdit = null
                     rimeLoading.value = false
 
                     val keys = keysWhileLoading.toList()
@@ -784,10 +928,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
     override fun onLayoutUpdated(layout: KeyboardLayoutSetV2) {
         layoutHint = layout.mainLayout.imeHint
+        if(!isBoshiamy) boshiamyEdit = null
         if(helper.isImeActive(this)) updateConfig()
     }
 
     override fun onFinishInput() {
+        boshiamyEdit = null
         keysWhileLoading.clear()
         if(editingState.active) return
         coroScope.launch {
@@ -829,6 +975,25 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             )
         )
     }
+    /**
+     * Space types the first character of the code. RIME would type the letters of a code that has
+     * none, which is left to be corrected instead, as on desktop
+     */
+    // Keys reach RIME in the order they were typed, including a Boshiamy space, which takes
+    // several calls
+    private val keyLock = Mutex()
+
+    private suspend fun processBoshiamySpace() {
+        val code = rime.getPreedit().filter { it in ChineseBoshiamy.CodeKeys }
+        if(code.isNotEmpty() && rime.getCandidates().isEmpty()) {
+            // The raw input was cleared for the space, and may have keys typed since
+            rawInput.replace(code + rawInput.text)
+            return
+        }
+
+        rime.processX11Code(' '.code)
+    }
+
     private fun triggerIfIsAction(keyCode: Int): Boolean {
         if (Constants.CODE_ACTION_0 <= keyCode && keyCode <= Constants.CODE_ACTION_MAX) {
             val actionId: Int = keyCode - Constants.CODE_ACTION_0
@@ -845,9 +1010,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     override fun onEvent(event: Event) {
         helper.requestCursorUpdate()
 
+        val isKeypress = event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS
+                || event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS_RESUMED
         if(rimeLoading.value) {
-            val isKeypress = event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS
-                    || event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS_RESUMED
             if(isKeypress) {
                 if(!triggerIfIsAction(event.mKeyCode)) keysWhileLoading.add(event)
                 return
@@ -856,6 +1021,16 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             // Other input (e.g. an emoji or a cursor key) acts immediately rather than through
             // RIME, so it can't be ordered after held keys. Only handle it if none are held
             if(keysWhileLoading.isNotEmpty()) return
+        }
+
+        // An emoji or cursor key can still reach here during loading. Resolve the saved
+        // edit before any input that will be handled now, including keys released on timeout.
+        if(isKeypress || event.eventType == Event.EVENT_TYPE_SOFTWARE_GENERATED_STRING
+            || event.eventType == Event.EVENT_TYPE_DOWN_UP_KEYEVENT) {
+            boshiamyEdit?.let { edit ->
+                boshiamyEdit = null
+                if(!edit.replayed && edit.code.isNotEmpty()) connect?.commitText(edit.code, 1)
+            }
         }
 
         when (event.eventType) {
@@ -902,7 +1077,11 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                         rawInput.append(codePoint)
                     }
 
-                    coroScope.launch { rime.processX11Code(x11Code) }
+                    if(isBoshiamy && x11Code == ' '.code) {
+                        coroScope.launch { keyLock.withLock { processBoshiamySpace() } }
+                    } else {
+                        coroScope.launch { keyLock.withLock { rime.processX11Code(x11Code) } }
+                    }
                 } else {
                     // Spaces are dropped when the edited preedit is replayed, so type the tone
                     handlePassByMessage(spaceTone ?: x11Code, 0)
@@ -911,8 +1090,11 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
             Event.EVENT_TYPE_SUGGESTION_PICKED -> {
                 val suggestion = event.mSuggestedWordInfo ?: return
+                boshiamyEdit = null
                 if (suggestion.isKindOf(SuggestedWordInfo.KIND_UNDO)) {
                     connect?.commitText(suggestion.word, 1)
+                } else if (isBoshiamy && suggestion.mCandidateIndex == BoshiamyTableNoticeIndex) {
+                    openBoshiamyTableSettings()
                 } else {
                     coroScope.launch {
                         if(!rime.selectCandidate(suggestion.mCandidateIndex)) {
@@ -992,6 +1174,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             onUpWithPointerActive()
             return
         }
+        boshiamyEdit = null
         coroScope.launch {
             val preedit = rime.getPreedit()
             var reserved: String
