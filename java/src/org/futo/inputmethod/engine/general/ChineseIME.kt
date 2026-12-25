@@ -1021,13 +1021,15 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             // Other input (e.g. an emoji or a cursor key) acts immediately rather than through
             // RIME, so it can't be ordered after held keys. Only handle it if none are held
             if(keysWhileLoading.isNotEmpty()) return
-        } else if(isKeypress || event.eventType == Event.EVENT_TYPE_SOFTWARE_GENERATED_STRING
+        }
+
+        // An emoji or cursor key can still reach here during loading. Resolve the saved
+        // edit before any input that will be handled now, including keys released on timeout.
+        if(isKeypress || event.eventType == Event.EVENT_TYPE_SOFTWARE_GENERATED_STRING
             || event.eventType == Event.EVENT_TYPE_DOWN_UP_KEYEVENT) {
-            // If typing resumes before recovery, pass the confirmed code through as text
-            // before the first queued or new key. Never replay it behind newer input.
             boshiamyEdit?.let { edit ->
                 boshiamyEdit = null
-                if(!edit.replayed) connect?.commitText(edit.code, 1)
+                if(!edit.replayed && edit.code.isNotEmpty()) connect?.commitText(edit.code, 1)
             }
         }
 
