@@ -53,10 +53,10 @@ object ChineseBoshiamy {
     // Besides the letters characters are typed with, these are used for punctuation, symbols and
     // kana. The layout types all of them as-is
     const val CodeKeys = "abcdefghijklmnopqrstuvwxyz,.'[]"
-    private const val MaxCodeLength = 5
+    internal const val MaxCodeLength = 5
 
     // The four official tables are 0.5 to 1.3 MB, with up to 40,000 entries of one or two
-    // characters. The database could still list far more rows than it stores, e.g. from a view
+    // characters. Bound both the copied file and the number of rows converted.
     private const val MaxImportSize = 32L * 1024L * 1024L
     private const val MaxEntries = 200_000
     private const val MaxTextLength = 16
@@ -209,6 +209,13 @@ object ChineseBoshiamy {
         // Read only, and without the collators Android would otherwise set up by writing to it
         val flags = SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
         val (name, entries) = SQLiteDatabase.openDatabase(database.path, null, flags).use { db ->
+            // A view can generate unbounded rows before ORDER BY reaches the limit. Check
+            // both names before even reading the optional metadata. SQLite ignores name case.
+            db.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE name COLLATE NOCASE IN ('ime', 'phrases') " +
+                        "AND type = 'view' LIMIT 1", null
+            ).use { if(it.moveToFirst()) throw InvalidTableException() }
+
             val name = listOfNotNull(
                 readAttribute(db, "name.zh_tw") ?: readAttribute(db, "name"),
                 readAttribute(db, "serial_number")

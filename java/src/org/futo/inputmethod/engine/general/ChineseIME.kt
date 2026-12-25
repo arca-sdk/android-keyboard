@@ -483,6 +483,11 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         showSuggestionStrip(SuggestedWords(notice, notice, null, false, false, false, 0, 0, 0))
     }
 
+    // Editing replays a single code. A sixth key would commit into the editor itself,
+    // triggering another replay of the same keys.
+    override val maxEditLength: Int
+        get() = if(isBoshiamy) ChineseBoshiamy.MaxCodeLength else Int.MAX_VALUE
+
     override fun onStartEdit() {
         editingState = EditingState.Editing
     }
@@ -492,6 +497,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     // ending composition (Maybe there are other valid symbols potentially?)
     private fun safeguardInputStringForSimulation(input: String): String {
         if(isBoshiamy) return input.lowercase().filter { it in ChineseBoshiamy.CodeKeys }
+            .take(ChineseBoshiamy.MaxCodeLength)
 
         var string = input
         string = string.filter { it in 'a'..'z' || it in 'A'..'Z' }
@@ -513,8 +519,29 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }
 
     private var waitingToSelect: Pair<String, Int>? = null
+    private var pendingBoshiamyCode: String? = null
+
     override fun onFinishEdit(string: String, candidateWord: String?, candidateIndex: Int?) {
         if(!editingState.active) return
+        updateEditJob?.cancel()
+
+        if(isBoshiamy && prevConfiguration?.boshiamyTableRevision != ChineseBoshiamy.tableRevision.value) {
+            // Restoring the app's input connection can start a deployment. Replay only after
+            // it finishes, or the new session loses the edit and shows stale candidates.
+            editingState = EditingState.NotEditing
+            rimeLoading.value = true
+            setNeutralSuggestionStrip()
+            pendingBoshiamyCode = if(candidateWord != null && candidateIndex != null && candidateIndex >= 0) {
+                // The tapped word belongs to the old table. Its index may now mean another word.
+                connect?.commitText(candidateWord, 1)
+                ""
+            } else {
+                safeguardInputStringForSimulation(string)
+            }
+            updateConfig()
+            return
+        }
+
         editingState = EditingState.Finishing
 
         coroScope.launch {
@@ -824,6 +851,14 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     // Only remember the configuration once applied, so that a failure is retried
                     if(result) prevConfiguration = config
                 }
+
+                if(pendingBoshiamyCode != null && !configUpdatePending && config == prevConfiguration) {
+                    rime.clearComposition()
+                    // Finishing input or switching layouts can discard the edit while suspended.
+                    pendingBoshiamyCode?.let { code ->
+                        if(code.isNotEmpty()) rime.simulateKeySequence(code)
+                    }
+                }
             } finally {
                 configSemaphore.release()
 
@@ -832,6 +867,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     configUpdatePending = false
                     updateConfig()
                 } else {
+                    pendingBoshiamyCode = null
                     rimeLoading.value = false
 
                     val keys = keysWhileLoading.toList()
@@ -844,10 +880,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
     override fun onLayoutUpdated(layout: KeyboardLayoutSetV2) {
         layoutHint = layout.mainLayout.imeHint
+        if(!isBoshiamy) pendingBoshiamyCode = null
         if(helper.isImeActive(this)) updateConfig()
     }
 
     override fun onFinishInput() {
+        pendingBoshiamyCode = null
         keysWhileLoading.clear()
         if(editingState.active) return
         coroScope.launch {

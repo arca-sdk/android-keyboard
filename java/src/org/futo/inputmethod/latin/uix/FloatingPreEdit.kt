@@ -44,6 +44,7 @@ data class PreEditEntry(
 )
 
 interface PreEditListener {
+    val maxEditLength: Int get() = Int.MAX_VALUE
     fun onStartEdit()
     fun onUpdateEdit(value: String)
     fun onFinishEdit(value: String, candidateWord: String?, candidateIndex: Int?)
@@ -133,8 +134,8 @@ fun FloatingPreEditView(
                                 dest: Spanned?,
                                 dstart: Int,
                                 dend: Int
-                            ): CharSequence = preedit.transform(source)
-                        })
+                            ): CharSequence = preedit.transform(source.subSequence(start, end))
+                        }, InputFilter.LengthFilter(preedit.listener.maxEditLength))
                     )
                     IconButton(onClick = {
                         editing.value = false
