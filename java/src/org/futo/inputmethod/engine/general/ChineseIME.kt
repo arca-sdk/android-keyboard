@@ -772,7 +772,28 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     // keypresses are held, as they all go through RIME and so are replayed in order
     private val keysWhileLoading = mutableListOf<Event>()
 
-    private fun updateConfig() {
+    private suspend fun replayBoshiamyEdit(config: Configuration) {
+        val code = pendingBoshiamyCode ?: return
+
+        // An import can publish a revision on IO before its collector runs on Main.
+        // Recheck after each RIME call, which can also suspend across a layout or field change.
+        fun ready(): Boolean {
+            if(configUpdatePending || pendingBoshiamyCode != code || !isBoshiamy) return false
+            if(config.boshiamyTableRevision != ChineseBoshiamy.tableRevision.value) {
+                configUpdatePending = true
+                return false
+            }
+            return config == prevConfiguration
+        }
+
+        if(!ready()) return
+        rime.clearComposition()
+        if(!ready()) return
+        val replayed = code.isEmpty() || rime.simulateKeySequence(code)
+        if(ready() && replayed) pendingBoshiamyCode = null
+    }
+
+    private fun updateConfig(previousTimeout: Configuration? = null) {
         coroScope.launch {
             if(!configSemaphore.tryAcquire()) {
                 // e.g. the layout changed while loading, apply it once the current update is done
@@ -780,6 +801,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 return@launch
             }
 
+            var timedOut: Configuration? = null
             try {
                 // Checked within try, so that a loading state from a previous update still ends
                 if(editingState.active) return@launch
@@ -839,8 +861,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     schema, learning, simplified, autocorrect, fuzzy,
                     boshiamyTableRevision = if(isBoshiamy) ChineseBoshiamy.tableRevision.value else null
                 )
+                // Closing the editor and restoring the input connection can request the same
+                // update twice. Don't start another three-minute wait for a queued duplicate.
+                if(config == previousTimeout && selectSchemaTimedOut) return@launch
                 if (config != prevConfiguration) {
                     rimeLoading.value = true
+                    selectSchemaTimedOut = false
                     // Kept on the main thread, where clearing the history deletes the directory
                     // this writes to, so that the two can't overlap
                     writeCustomizationFile(config)
@@ -860,6 +886,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     if(!result) {
                         Log.e(TAG, "Failed to select schema 3 minutes after deployment!")
                         selectSchemaTimedOut = true
+                        timedOut = config
                     }
 
                     rime.setOption("simplification", simplified)
@@ -869,22 +896,17 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     if(result) prevConfiguration = config
                 }
 
-                if(pendingBoshiamyCode != null && !configUpdatePending && config == prevConfiguration) {
-                    rime.clearComposition()
-                    // Finishing input or switching layouts can discard the edit while suspended.
-                    pendingBoshiamyCode?.let { code ->
-                        if(code.isNotEmpty()) rime.simulateKeySequence(code)
-                    }
-                }
+                replayBoshiamyEdit(config)
             } finally {
                 configSemaphore.release()
 
                 if(configUpdatePending) {
                     // Keep loading, as the held keys belong to the pending configuration
                     configUpdatePending = false
-                    updateConfig()
+                    updateConfig(timedOut)
                 } else {
-                    pendingBoshiamyCode = null
+                    // A tapped candidate was already committed. Keep only actual edits for retry.
+                    if(pendingBoshiamyCode == "") pendingBoshiamyCode = null
                     rimeLoading.value = false
 
                     val keys = keysWhileLoading.toList()
@@ -979,9 +1001,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     override fun onEvent(event: Event) {
         helper.requestCursorUpdate()
 
+        val isKeypress = event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS
+                || event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS_RESUMED
         if(rimeLoading.value) {
-            val isKeypress = event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS
-                    || event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS_RESUMED
             if(isKeypress) {
                 if(!triggerIfIsAction(event.mKeyCode)) keysWhileLoading.add(event)
                 return
@@ -990,6 +1012,14 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             // Other input (e.g. an emoji or a cursor key) acts immediately rather than through
             // RIME, so it can't be ordered after held keys. Only handle it if none are held
             if(keysWhileLoading.isNotEmpty()) return
+        } else if(isKeypress || event.eventType == Event.EVENT_TYPE_SOFTWARE_GENERATED_STRING
+            || event.eventType == Event.EVENT_TYPE_DOWN_UP_KEYEVENT) {
+            // If typing resumes before recovery, pass the confirmed code through as text
+            // before the first queued or new key. Never replay it behind newer input.
+            pendingBoshiamyCode?.let { code ->
+                pendingBoshiamyCode = null
+                connect?.commitText(code, 1)
+            }
         }
 
         when (event.eventType) {
