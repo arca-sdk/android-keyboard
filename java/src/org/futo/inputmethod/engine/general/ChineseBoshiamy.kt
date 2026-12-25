@@ -27,8 +27,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.futo.inputmethod.engine.GlobalIMEMessage
-import org.futo.inputmethod.engine.IMEMessage
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.uix.settings.NavigationItem
 import org.futo.inputmethod.latin.uix.settings.NavigationItemStyle
@@ -77,6 +75,11 @@ object ChineseBoshiamy {
     private val tableLock = Mutex()
     private val pendingImports = MutableStateFlow(0)
     val importsInProgress: StateFlow<Int> = pendingImports.asStateFlow()
+
+    // The IME can still be deploying the previous table when an import finishes. Keep the
+    // revision until it can apply the change, including replacements with the same file name.
+    private val revision = MutableStateFlow(0L)
+    internal val tableRevision = revision.asStateFlow()
 
     private val schema = """
         # Rime schema
@@ -311,6 +314,7 @@ object ChineseBoshiamy {
             }
 
             if(!converted.renameTo(table)) throw IOException("Failed to store the table")
+            revision.update { it + 1 }
             return info
         } finally {
             database.delete()
@@ -320,7 +324,9 @@ object ChineseBoshiamy {
     }
 
     suspend fun removeTable(context: Context) = withContext(Dispatchers.IO) {
-        tableLock.withLock { tableFile(context).delete() }
+        tableLock.withLock {
+            if(tableFile(context).delete()) revision.update { it + 1 }
+        }
     }
 
     /**
@@ -367,7 +373,6 @@ fun ChineseBoshiamyTableSetting() {
             // Not cancelled by leaving the screen, so that a stored table always gets loaded
             val result = withContext(NonCancellable) {
                 runCatching { ChineseBoshiamy.importTable(context.applicationContext, uri) }
-                    .onSuccess { GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources) }
             }
 
             result.onSuccess { table = it }.onFailure {
@@ -405,7 +410,6 @@ fun ChineseBoshiamyTableSetting() {
                 scope.launch {
                     withContext(NonCancellable) {
                         ChineseBoshiamy.removeTable(context.applicationContext)
-                        GlobalIMEMessage.tryEmit(IMEMessage.ReloadResources)
                     }
                 }
             }

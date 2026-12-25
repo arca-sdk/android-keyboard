@@ -17,7 +17,6 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import icu.astronot233.rime.DeployStage
 import icu.astronot233.rime.Rime
 import icu.astronot233.rime.RimeMessage
-import icu.astronot233.rime.RimeSchema
 import icu.astronot233.rime.SyncStage
 import icu.astronot233.rime.X11Keys.XK_BackSpace
 import icu.astronot233.rime.X11Keys.XK_Linefeed
@@ -152,7 +151,6 @@ object ChineseIMESettings {
         ""
     )
 
-    var schemaList: List<RimeSchema> = emptyList()
     val menu = UserSettingsMenu(
         title = R.string.chinese_settings_title,
         searchTags = R.string.chinese_setting_search_tags,
@@ -420,11 +418,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             DeployStage.Startup -> Log.i(TAG, "Deploy: Startup")
             DeployStage.Success -> {
                 Log.i(TAG, "Deploy: Success")
-                coroScope.launch {
-                    ChineseIMESettings.schemaList = rime.getSchemata().also {
-                        Log.d(TAG, "Schemas: ${it.joinToString { it.toString() }} ")
-                    }
-                }
+                // The native build is still running. Querying the schema list here can cache
+                // the old default.yaml before RIME has registered a newly added layout.
 
                 // Deployment took longer than updateConfig waited, apply the configuration now
                 if(selectSchemaTimedOut) {
@@ -612,6 +607,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         subscribeToRimePreedit()
         subscribeToRimeCandidates()
 
+        ChineseBoshiamy.tableRevision.onEach {
+            // Use the normal, serialized deployment path. Restarting RIME here can interrupt
+            // an in-flight deployment, and other layouts don't need to reload this table.
+            if(isBoshiamy) updateConfig()
+        }.launchIn(coroScope)
+
         helper.lifecycleScope.launch {
             GlobalIMEMessage.collect { message ->
                 when(message) {
@@ -620,8 +621,6 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                         rime.startup(false)
                         prevConfiguration = null
 
-                        // e.g. a Boshiamy table imported while typing, which only gets copied
-                        // to RIME's user directory and deployed by a configuration update
                         updateConfig()
                     }
                     else -> {}
@@ -674,7 +673,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         val learning: Boolean,
         val simplification: Boolean,
         val autocorrect: Boolean,
-        val fuzzyMode: Set<ChineseIMESettings.FuzzyPinyinModes>
+        val fuzzyMode: Set<ChineseIMESettings.FuzzyPinyinModes>,
+        val boshiamyTableRevision: Long?
     )
     private var prevConfiguration: Configuration? = null
 
@@ -791,7 +791,10 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
                 val learning = settings.isPersonalizationEnabled
 
-                val config = Configuration(schema, learning, simplified, autocorrect, fuzzy)
+                val config = Configuration(
+                    schema, learning, simplified, autocorrect, fuzzy,
+                    boshiamyTableRevision = if(isBoshiamy) ChineseBoshiamy.tableRevision.value else null
+                )
                 if (config != prevConfiguration) {
                     rimeLoading.value = true
                     // Kept on the main thread, where clearing the history deletes the directory
