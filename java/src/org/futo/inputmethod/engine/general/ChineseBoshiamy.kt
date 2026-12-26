@@ -336,13 +336,7 @@ object ChineseBoshiamy {
         }
     }
 
-    /**
-     * Writes the schema and its dictionary to RIME's user directory, only touching files whose
-     * content changed
-     */
-    fun writeSchemaFiles(context: Context, userDir: File) {
-        if(!userDir.isDirectory) return
-
+    internal fun addSchemaFiles(context: Context, files: ChineseGeneratedSchemas) {
         // The table may be removed meanwhile, which doesn't wait for this
         val dictionary = try {
             tableFile(context).readBytes()
@@ -350,12 +344,7 @@ object ChineseBoshiamy {
             emptyDictionary.toByteArray()
         }
 
-        listOf(
-            File(userDir, "$SchemaId.schema.yaml") to schema.toByteArray(),
-            File(userDir, DictionaryFile) to dictionary
-        ).forEach { (file, content) -> ChineseGeneratedSchemas.writeIfChanged(file, content) }
-
-        ChineseGeneratedSchemas.updateSchemaList(userDir)
+        files.addSchema(schema, SchemaId, dictionary)
     }
 }
 

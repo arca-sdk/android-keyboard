@@ -33,8 +33,8 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.futo.inputmethod.engine.ExpandableSuggestionBarConfiguration
 import org.futo.inputmethod.engine.GlobalIMEMessage
 import org.futo.inputmethod.engine.IMEHelper
@@ -380,20 +380,15 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         var localPrevExtractedDictionaryName: String? = null
 
         fun resetSharedFromResources(context: Context, scope: CoroutineScope): Boolean {
-            val pref = FileKind.Dictionary.preferenceKeyFor("zh")
             val namePref = FileKind.Dictionary.namePreferenceKeyFor("zh")
-            val filePath = context.getSetting(pref, "")
-            val file = File(context.applicationContext.getExternalFilesDir(null), filePath)
-
             val name = context.getSetting(namePref, "?")
-
-
-
             if((localPrevExtractedDictionaryName ?: context.getSetting(PreviouslyExtractedDictionaryName)) == name) {
                 return false
             }
 
             try {
+                val filePath = context.getSetting(FileKind.Dictionary.preferenceKeyFor("zh"), "")
+                val file = File(context.applicationContext.getExternalFilesDir(null), filePath)
                 val shared = getShared(context)
                 shared.walkBottomUp()
                     .fold(true) { res, it -> (it == shared || it.delete() || !it.exists()) && res }
@@ -707,11 +702,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         helper.lifecycleScope.launch {
             GlobalIMEMessage.collect { message ->
                 when(message) {
-                    IMEMessage.ReloadResources -> coroScope.launch {
-                        rime.shutdown()
-                        rime.startup(false)
-                        prevConfiguration = null
-
+                    IMEMessage.ReloadResources -> {
+                        // Let the serialized update restart RIME once the new files are in place.
+                        reloadPending = true
                         updateConfig()
                     }
                     else -> {}
@@ -728,10 +721,6 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }
 
     override fun onStartInput() {
-        if(resetSharedFromResources(helper.context, helper.lifecycleScope)) {
-            prevConfiguration = null
-            coroScope.launch { rime.deploy() }
-        }
         updateConfig()
     }
 
@@ -768,22 +757,24 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         val boshiamyTableRevision: Long?
     )
     private var prevConfiguration: Configuration? = null
+    // Deployment builds every listed schema. Selecting another one doesn't undo that work.
+    private val deployedConfigurations = mutableMapOf<String, Configuration>()
+    private var reloadPending = false
 
-    private fun writeCustomizationFile(cfg: Configuration) {
+    private fun prepareSchema(cfg: Configuration): ChineseGeneratedSchemas {
+        val files = ChineseGeneratedSchemas(getUser(helper.context), cfg.schema)
         val schema = cfg.schema
         val isZhuyinSchema = schema == ChineseZhuyin.SchemaId
-        val isBoshiamySchema = schema == ChineseBoshiamy.SchemaId
-        if(isZhuyinSchema) ChineseZhuyin.writeSchemaFiles(helper.context, getUser(helper.context))
-        if(isBoshiamySchema) ChineseBoshiamy.writeSchemaFiles(helper.context, getUser(helper.context))
+        when(schema) {
+            ChineseZhuyin.SchemaId -> ChineseZhuyin.addSchemaFiles(helper.context, files)
+            ChineseBoshiamy.SchemaId -> ChineseBoshiamy.addSchemaFiles(helper.context, files)
+        }
 
-        val file = File(getUser(helper.context), "${schema}.custom.yaml")
         val content = buildString {
             appendLine("patch:")
 
-            // RIME's correction assumes a QWERTY layout, which zhuyin's keys don't follow
-            appendLine("    translator/enable_correction: ${cfg.autocorrect && !isZhuyinSchema}")
-            // Boshiamy's candidates keep the order of the table
-            appendLine("    translator/enable_user_dict: ${cfg.learning && !isBoshiamySchema}")
+            appendLine("    translator/enable_correction: ${cfg.autocorrect}")
+            appendLine("    translator/enable_user_dict: ${cfg.learning}")
 
             appendLine("    switches/+:")
             appendLine("        - name: futo_zh_simp")
@@ -806,21 +797,56 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             }
         }
 
-        if(file.parentFile?.isDirectory == true) {
-            file.writeText(content)
-        }
+        files.addCustomization(content)
+        return files
     }
 
-    private var configSemaphore = Semaphore(1)
+    private suspend fun selectSchema(config: Configuration, clearHistory: Boolean, reload: Boolean): Boolean {
+        val schema = config.schema
+        val deployment = if(clearHistory) {
+            clearUserData(config)
+        } else {
+            // The usual switch doesn't need to read either dictionary or write any files.
+            val deployed = deployedConfigurations[schema]
+            if(deployed == config && rime.selectSchema(schema)) return true
+
+            val (files, reusable) = withContext(Dispatchers.IO) {
+                val prepared = prepareSchema(config)
+                prepared to (!reload && deployed == null && prepared.hasCurrentBuild())
+            }
+            if(reusable && rime.selectSchema(schema)) return true
+
+            rimeLoading.value = true
+            deployedConfigurations.remove(schema)
+            files.beginDeployment()
+            rime.deploy()
+            files
+        }
+
+        // Startup and deployment return before RIME accepts input. Retry quickly for a
+        // short deployment, then back off while a first dictionary build is running.
+        val deadline = SystemClock.uptimeMillis() + 180_000L
+        var interval = 16L
+        while(!rime.selectSchema(schema)) {
+            if(SystemClock.uptimeMillis() >= deadline) return false
+            delay(interval)
+            interval = min(interval * 2, 300L)
+        }
+        deployment?.recordDeployment()
+        return true
+    }
+
+    // Configuration requests and key events are serialized on Main. Hold keys from the
+    // moment an update is requested, even for a direct switch that needs no spinner.
+    private var configuring = false
     private var configUpdatePending = false
     private var selectSchemaTimedOut = false
 
-    // The user directory also holds the generated schemas. Clear it under configSemaphore,
+    // The user directory also holds the generated schemas. Clear it as part of an update,
     // even if another update is already deploying when the request arrives.
     private var userDataClearPending = false
 
-    // RIME rejects input while deploying, so keys typed meanwhile are typed once it's done. Only
-    // keypresses are held, as they all go through RIME and so are replayed in order
+    // Only keypresses are held, as they all go through RIME and can be replayed in order.
     private val keysWhileLoading = mutableListOf<Event>()
 
     private suspend fun replayBoshiamyEdit(config: Configuration) {
@@ -848,13 +874,14 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }
 
     private fun updateConfig(previousTimeout: Configuration? = null) {
+        if(configuring) {
+            configUpdatePending = true
+            return
+        }
+        configuring = true
         coroScope.launch {
-            if(!configSemaphore.tryAcquire()) {
-                // e.g. the layout changed while loading, apply it once the current update is done
-                configUpdatePending = true
-                return@launch
-            }
-
+            // onStartInput and onLayoutUpdated can both request this update in the same turn.
+            configUpdatePending = false
             var timedOut: Configuration? = null
             try {
                 // Checked within try, so that a loading state from a previous update still ends
@@ -876,6 +903,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
                 val settings = Settings.getInstance().current
                 val locale = settings.mLocale
+                if(locale.language != "zh") return@launch
 
                 val simplified = isSimplifiedChinese(locale)
 
@@ -916,64 +944,57 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     }
                 }
 
-                val fuzzy = ChineseIMESettings.FuzzyPinyinModes.fromCommaString(
-                    helper.context.getSetting(ChineseIMESettings.FuzzyPinyinSetting)
-                )
+                val fuzzy = if(schema.startsWith("luna_pinyin")) {
+                    ChineseIMESettings.FuzzyPinyinModes.fromCommaString(
+                        helper.context.getSetting(ChineseIMESettings.FuzzyPinyinSetting)
+                    )
+                } else emptySet()
 
-                val autocorrect = settings.mAutoCorrectionEnabledPerUserSettings
-                        || settings.isSuggestionsEnabledPerUserSettings
-
-                val learning = settings.isPersonalizationEnabled
-
+                // Compare the effective settings. Zhuyin doesn't use QWERTY correction and
+                // Boshiamy always keeps the order of the imported table.
                 val config = Configuration(
-                    schema, learning, simplified, autocorrect, fuzzy,
+                    schema = schema,
+                    learning = !isBoshiamy && settings.isPersonalizationEnabled,
+                    simplification = simplified,
+                    autocorrect = !isZhuyin && (settings.mAutoCorrectionEnabledPerUserSettings
+                            || settings.isSuggestionsEnabledPerUserSettings),
+                    fuzzyMode = fuzzy,
                     boshiamyTableRevision = if(isBoshiamy) ChineseBoshiamy.tableRevision.value else null
                 )
+                val reload = resetSharedFromResources(helper.context, helper.lifecycleScope) || reloadPending
                 // Closing the editor and restoring the input connection can request the same
                 // update twice. A history clear still needs to run after a timed-out deployment.
                 if(!clearHistory && config == previousTimeout && selectSchemaTimedOut) return@launch
-                if (clearHistory || config != prevConfiguration) {
-                    rimeLoading.value = true
+                if (clearHistory || reload || config != prevConfiguration) {
                     boshiamyEdit?.replayed = false
                     selectSchemaTimedOut = false
-                    if(clearHistory) {
-                        clearUserData(config)
-                    } else {
-                        writeCustomizationFile(config)
-                        rime.deploy()
-                    }
+                    reloadPending = false
+                    if(reload) deployedConfigurations.clear()
+                    prevConfiguration = null
 
-                    // Startup and deployment return while RIME is building in the background, during
-                    // which it rejects all input. The first build can take a while on a phone,
-                    // so keep waiting with the loading indicator shown. Past the deadline RIME
-                    // is assumed to be broken, so typing isn't held back forever
-                    val deadline = SystemClock.uptimeMillis() + 180_000L
-                    var result = rime.selectSchema(config.schema)
-                    while(!result && SystemClock.uptimeMillis() < deadline) {
-                        delay(300L)
-                        result = rime.selectSchema(config.schema)
-                    }
-
+                    val result = selectSchema(config, clearHistory, reload)
                     if(!result) {
                         Log.e(TAG, "Failed to select schema 3 minutes after deployment!")
                         selectSchemaTimedOut = true
                         timedOut = config
+                        reloadPending = true
                     }
 
                     rime.setOption("simplification", simplified)
                     rime.setOption("traditional", !simplified)
 
                     // Only remember the configuration once applied, so that a failure is retried
-                    if(result) prevConfiguration = config
+                    if(result) {
+                        deployedConfigurations[schema] = config
+                        prevConfiguration = config
+                    }
                 }
 
                 replayBoshiamyEdit(config)
             } finally {
-                configSemaphore.release()
-
+                configuring = false
                 if(configUpdatePending) {
                     // Keep loading, as the held keys belong to the pending configuration
-                    configUpdatePending = false
                     updateConfig(timedOut)
                 } else {
                     // A tapped candidate was already committed. Keep only actual edits for retry.
@@ -1074,7 +1095,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
         val isKeypress = event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS
                 || event.eventType == Event.EVENT_TYPE_INPUT_KEYPRESS_RESUMED
-        if(rimeLoading.value) {
+        if(configuring) {
             if(isKeypress) {
                 if(!triggerIfIsAction(event.mKeyCode)) keysWhileLoading.add(event)
                 return
@@ -1178,7 +1199,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     }
                     KeyEvent.KEYCODE_F2 -> {
                         Log.d(TAG, "Redeploying...")
-                        coroScope.launch { rime.deploy() }
+                        reloadPending = true
+                        updateConfig()
                         return
                     }
                 }
@@ -1310,8 +1332,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         updateConfig()
     }
 
-    private fun clearUserData(config: Configuration?) {
+    private fun clearUserData(config: Configuration?): ChineseGeneratedSchemas? {
         prevConfiguration = null
+        deployedConfigurations.clear()
         rime.shutdown()
         try {
             val user = getUser(helper.context)
@@ -1320,7 +1343,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
             // Even startup(false) can start building an empty directory immediately. RIME
             // must see the schema list, dictionary and settings on its first read.
-            if(config != null) writeCustomizationFile(config)
+            return config?.let { prepareSchema(it).apply { beginDeployment() } }
         } finally {
             // startup(true) starts the same full build as deploy(), without a second restart.
             rime.startup(config != null)
