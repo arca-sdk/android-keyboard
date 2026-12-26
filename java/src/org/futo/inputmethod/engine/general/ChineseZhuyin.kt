@@ -1,7 +1,6 @@
 package org.futo.inputmethod.engine.general
 
 import android.content.Context
-import java.io.File
 
 /**
  * Zhuyin (Bopomofo) input for [ChineseIME], used by layouts with imeHint "zhuyin".
@@ -24,8 +23,7 @@ object ChineseZhuyin {
 
     // Spells syllables as pinyin followed by the tone's number, 5 being the neutral tone
     private const val DictionaryId = "terra_pinyin"
-    private const val DictionaryFile = "$DictionaryId.dict.yaml"
-    private const val DictionaryAsset = "rime/$DictionaryFile"
+    private const val DictionaryAsset = "rime/$DictionaryId.dict.yaml"
 
     private const val Symbols = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ"
     private const val Tones = "ˉˊˇˋ˙"
@@ -185,18 +183,8 @@ object ChineseZhuyin {
           - $SchemaId.custom:/patch?
     """.trimIndent() + "\n"
 
-    /**
-     * Writes the schema and its dictionary to RIME's user directory, only touching files whose
-     * content changed
-     */
-    fun writeSchemaFiles(context: Context, userDir: File) {
-        if(!userDir.isDirectory) return
-
-        listOf(
-            File(userDir, "$SchemaId.schema.yaml") to schema.toByteArray(),
-            File(userDir, DictionaryFile) to context.assets.open(DictionaryAsset).use { it.readBytes() }
-        ).forEach { (file, content) -> ChineseGeneratedSchemas.writeIfChanged(file, content) }
-
-        ChineseGeneratedSchemas.updateSchemaList(userDir)
+    internal fun addSchemaFiles(context: Context, files: ChineseGeneratedSchemas) {
+        val dictionary = context.assets.open(DictionaryAsset).use { it.readBytes() }
+        files.addSchema(schema, DictionaryId, dictionary)
     }
 }
