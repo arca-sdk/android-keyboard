@@ -801,31 +801,26 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         return files
     }
 
-    private suspend fun needsDeployment(config: Configuration, reload: Boolean): Boolean {
-        val deployed = deployedConfigurations[config.schema]
-        // The usual switch doesn't need to read either dictionary or write any files.
-        if(deployed == config) return false
-
-        val changes = withContext(Dispatchers.IO) {
-            val files = prepareSchema(config)
-            // Only consult the build on disk the first time we use a schema in this service.
-            if(!reload && deployed == null && files.hasCurrentBuild()) null else files
-        } ?: return false
-
-        changes.writeChanges()
-        return true
-    }
-
     private suspend fun selectSchema(config: Configuration, clearHistory: Boolean, reload: Boolean): Boolean {
         val schema = config.schema
-        if(clearHistory) {
+        val deployment = if(clearHistory) {
             clearUserData(config)
         } else {
-            if(!needsDeployment(config, reload) && rime.selectSchema(schema)) return true
+            // The usual switch doesn't need to read either dictionary or write any files.
+            val deployed = deployedConfigurations[schema]
+            if(deployed == config && rime.selectSchema(schema)) return true
+
+            val (files, reusable) = withContext(Dispatchers.IO) {
+                val prepared = prepareSchema(config)
+                prepared to (!reload && deployed == null && prepared.hasCurrentBuild())
+            }
+            if(reusable && rime.selectSchema(schema)) return true
 
             rimeLoading.value = true
             deployedConfigurations.remove(schema)
+            files.beginDeployment()
             rime.deploy()
+            files
         }
 
         // Startup and deployment return before RIME accepts input. Retry quickly for a
@@ -837,6 +832,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             delay(interval)
             interval = min(interval * 2, 300L)
         }
+        deployment?.recordDeployment()
         return true
     }
 
@@ -1336,7 +1332,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         updateConfig()
     }
 
-    private fun clearUserData(config: Configuration?) {
+    private fun clearUserData(config: Configuration?): ChineseGeneratedSchemas? {
         prevConfiguration = null
         deployedConfigurations.clear()
         rime.shutdown()
@@ -1347,7 +1343,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
             // Even startup(false) can start building an empty directory immediately. RIME
             // must see the schema list, dictionary and settings on its first read.
-            if(config != null) prepareSchema(config).writeChanges()
+            return config?.let { prepareSchema(it).apply { beginDeployment() } }
         } finally {
             // startup(true) starts the same full build as deploy(), without a second restart.
             rime.startup(config != null)
