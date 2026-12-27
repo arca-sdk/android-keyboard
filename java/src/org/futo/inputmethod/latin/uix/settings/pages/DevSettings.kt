@@ -49,8 +49,6 @@ import org.futo.inputmethod.latin.SwipeSpecialDecoderSetting
 import org.futo.inputmethod.latin.TextInputAlternativeIC
 import org.futo.inputmethod.latin.TextInputAlternativeICComposing
 import org.futo.inputmethod.latin.TextInputBufferedIC
-import org.futo.inputmethod.latin.VoiceInputAlternativeIC
-import org.futo.inputmethod.latin.VoiceInputAlternativeICComposing
 import org.futo.inputmethod.latin.uix.AndroidTextInput
 import org.futo.inputmethod.latin.uix.DebugOnly
 import org.futo.inputmethod.latin.uix.HiddenKeysSetting
@@ -70,7 +68,6 @@ import org.futo.inputmethod.latin.uix.settings.ScrollableList
 import org.futo.inputmethod.latin.uix.settings.SettingToggleDataStore
 import org.futo.inputmethod.latin.uix.settings.SettingToggleRaw
 import org.futo.inputmethod.latin.uix.settings.SettingsMenus
-import org.futo.inputmethod.latin.uix.settings.VoiceInputSwitchActivity
 import org.futo.inputmethod.latin.uix.settings.useDataStore
 import org.futo.inputmethod.latin.uix.settings.useDataStoreValue
 import org.futo.inputmethod.latin.uix.theme.TonalPalette
@@ -296,18 +293,6 @@ fun DeveloperScreen(navController: NavHostController = rememberNavController()) 
             navigate = { navController.navigate("devbuggytextedit") }
         )
 
-        ScreenTitle("Voice input debug")
-        SettingToggleDataStore(
-            title = "Voice input alt. composition",
-            setting = VoiceInputAlternativeIC
-        )
-
-        SettingToggleDataStore(
-            title = "Use setComposingRegion",
-            setting = VoiceInputAlternativeICComposing,
-            disabled = useDataStoreValue(VoiceInputAlternativeIC) == false
-        )
-
         ScreenTitle("Swipe debug")
         SettingToggleDataStore(
             title = "Special decoder",
@@ -373,17 +358,6 @@ fun DeveloperScreen(navController: NavHostController = rememberNavController()) 
 
         ScreenTitle(title = "Here be dragons")
         val context = LocalContext.current
-        NavigationItem(
-            title = "Show voice input switcher",
-            style = NavigationItemStyle.MiscNoArrow,
-            navigate = {
-                val intent = Intent(context, VoiceInputSwitchActivity::class.java)
-                intent.putExtra("targetPackage", context.packageName)
-                intent.putExtra("mode", "popup")
-                context.startActivity(intent)
-            }
-        )
-
         NavigationItem(
             title = "Copy settings menu layout to clipboard",
             style = NavigationItemStyle.Misc,

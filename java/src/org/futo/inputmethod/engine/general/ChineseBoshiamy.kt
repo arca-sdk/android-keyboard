@@ -40,15 +40,14 @@ import java.io.IOException
  * lists the characters it stands for. A code only matches exactly, and the candidates keep the
  * order of the table rather than being learned.
  *
- * The code table is proprietary and its licence doesn't allow redistributing it, so it isn't
- * bundled. Users import their own copy instead, in the format its vendor publishes for IBus (an
- * ibus-table SQLite database), which is converted to a RIME dictionary on the device. Until then
- * the schema has an empty dictionary, so nothing typed has candidates.
+ * The default dictionary is the public-domain Fcitx table. A personal IBus table, when
+ * imported, takes precedence until the user removes it.
  */
 object ChineseBoshiamy {
     const val SchemaId = "futo_boshiamy"
 
     private const val DictionaryFile = "$SchemaId.dict.yaml"
+    internal const val DictionaryAsset = "rime/$DictionaryFile"
 
     // Besides the letters characters are typed with, these are used for punctuation, symbols and
     // kana. The layout types all of them as-is
@@ -92,7 +91,7 @@ object ChineseBoshiamy {
           name: 嘸蝦米
           version: "1"
           description: |
-            Boshiamy input, using the code table imported by the user.
+            Boshiamy input using the built-in or imported table.
 
         switches:
           - name: ascii_mode
@@ -158,15 +157,9 @@ object ChineseBoshiamy {
         appendLine("# no comment")
     }
 
-    // Lets the schema be deployed before a table is imported
-    private val emptyDictionary = dictionaryHeader(TableInfo("none", 0))
-
-    // Kept outside RIME's shared and user directories, which get emptied when the dictionary
-    // download changes and when the learned words are cleared
+    // Keep the personal override across dictionary updates and history clears.
     private fun tableFile(context: Context) =
         File(File(ChineseIME.getRimeDir(context), "boshiamy"), DictionaryFile)
-
-    fun hasTable(context: Context) = tableFile(context).isFile
 
     /** The imported table, or null if there is none */
     fun tableInfo(context: Context): TableInfo? {
@@ -341,7 +334,7 @@ object ChineseBoshiamy {
         val dictionary = try {
             tableFile(context).readBytes()
         } catch(e: IOException) {
-            emptyDictionary.toByteArray()
+            context.assets.open(DictionaryAsset).use { it.readBytes() }
         }
 
         files.addSchema(schema, SchemaId, dictionary)
@@ -393,7 +386,7 @@ fun ChineseBoshiamyTableSetting() {
             importing -> stringResource(R.string.chinese_setting_boshiamy_table_importing)
             else -> table?.let {
                 stringResource(R.string.chinese_setting_boshiamy_table_imported, it.name, it.entries)
-            } ?: stringResource(R.string.chinese_setting_boshiamy_table_missing)
+            } ?: stringResource(R.string.chinese_setting_boshiamy_table_builtin)
         }
     )
 

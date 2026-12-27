@@ -60,7 +60,6 @@ final class KeyCodeDescriptionMapper {
         mKeyCodeMap.put(Constants.CODE_ENTER, R.string.spoken_description_return);
         mKeyCodeMap.put(Constants.CODE_SETTINGS, R.string.spoken_description_settings);
         mKeyCodeMap.put(Constants.CODE_SHIFT, R.string.spoken_description_shift);
-        mKeyCodeMap.put(Constants.CODE_SHORTCUT, R.string.spoken_description_mic);
         mKeyCodeMap.put(Constants.CODE_SWITCH_ALPHA_SYMBOL, R.string.spoken_description_to_symbol);
         mKeyCodeMap.put(Constants.CODE_TO_NUMBER_LAYOUT, R.string.spoken_description_to_numeric);
         mKeyCodeMap.put(Constants.CODE_TO_ALT_0_LAYOUT, R.string.spoken_description_to_alt_0);

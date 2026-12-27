@@ -17,8 +17,6 @@
 package org.futo.inputmethod.latin;
 
 import static org.futo.inputmethod.latin.common.Constants.ImeOption.FORCE_ASCII;
-import static org.futo.inputmethod.latin.common.Constants.ImeOption.NO_MICROPHONE;
-import static org.futo.inputmethod.latin.common.Constants.ImeOption.NO_MICROPHONE_COMPAT;
 
 import android.Manifest.permission;
 import android.app.Activity;
@@ -395,10 +393,6 @@ public class LatinIMELegacy implements KeyboardActionListener,
         Log.i(TAG, "Starting input. Cursor position = "
                 + editorInfo.initialSelStart + "," + editorInfo.initialSelEnd);
         // TODO: Consolidate these checks with {@link InputAttributes}.
-        if (InputAttributes.inPrivateImeOptions(null, NO_MICROPHONE_COMPAT, editorInfo)) {
-            Log.w(TAG, "Deprecated private IME option specified: " + editorInfo.privateImeOptions);
-            Log.w(TAG, "Use " + mInputMethodService.getPackageName() + "." + NO_MICROPHONE + " instead");
-        }
         if (InputAttributes.inPrivateImeOptions(mInputMethodService.getPackageName(), FORCE_ASCII, editorInfo)) {
             Log.w(TAG, "Deprecated private IME option specified: " + editorInfo.privateImeOptions);
             Log.w(TAG, "Use EditorInfo.IME_FLAG_FORCE_ASCII flag instead");
@@ -730,9 +724,6 @@ public class LatinIMELegacy implements KeyboardActionListener,
     // This method is public for testability of LatinIME, but also in the future it should
     // completely replace #onCodeInput.
     public void onEvent(@Nonnull final Event event) {
-        if (Constants.CODE_SHORTCUT == event.mKeyCode) {
-            getLatinIME().trySwitchToShortcutIMEorInternal();
-        }
         /*final InputTransaction completeInputTransaction =
                 mInputLogic.onCodeInput(mSettings.getCurrent(), event,
                         mKeyboardSwitcher.getKeyboardShiftMode(),

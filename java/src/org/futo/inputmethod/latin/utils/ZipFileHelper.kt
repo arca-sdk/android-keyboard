@@ -38,38 +38,35 @@ object ZipFileHelper {
         }
     }
 
-    fun extract(file: File, outputDir: File) {
-        require(file.isFile) { "ZIP file must be a regular file" }
+    fun extract(input: InputStream, outputDir: File) {
         require(outputDir.mkdirs() || outputDir.isDirectory) { "Cannot create output directory" }
 
         val canonicalOutputDir = outputDir.canonicalFile
         val outputDirPathWithSeparator = canonicalOutputDir.path + File.separator
 
-        file.inputStream().buffered().use { fis ->
-            ZipInputStream(fis).use { zipIn ->
-                var entry = zipIn.nextEntry
-                while (entry != null) {
-                    val outputFile = File(outputDir, entry.name).canonicalFile
+        ZipInputStream(input.buffered()).use { zipIn ->
+            var entry = zipIn.nextEntry
+            while (entry != null) {
+                val outputFile = File(outputDir, entry.name).canonicalFile
 
-                    val outputPath = outputFile.path
-                    if (!outputPath.startsWith(outputDirPathWithSeparator) && outputPath != canonicalOutputDir.path) {
-                        throw SecurityException("Entry is outside of the target directory: ${entry.name}")
-                    }
-
-                    if (entry.isDirectory) {
-                        outputFile.mkdirs()
-                    } else {
-                        // Ensure parent directory exists for file entries
-                        outputFile.parentFile?.mkdirs()
-
-                        outputFile.outputStream().use { fos ->
-                            zipIn.copyTo(fos)
-                        }
-                    }
-
-                    zipIn.closeEntry()
-                    entry = zipIn.nextEntry
+                val outputPath = outputFile.path
+                if (!outputPath.startsWith(outputDirPathWithSeparator) && outputPath != canonicalOutputDir.path) {
+                    throw SecurityException("Entry is outside of the target directory: ${entry.name}")
                 }
+
+                if (entry.isDirectory) {
+                    outputFile.mkdirs()
+                } else {
+                    // Ensure parent directory exists for file entries
+                    outputFile.parentFile?.mkdirs()
+
+                    outputFile.outputStream().use { fos ->
+                        zipIn.copyTo(fos)
+                    }
+                }
+
+                zipIn.closeEntry()
+                entry = zipIn.nextEntry
             }
         }
     }

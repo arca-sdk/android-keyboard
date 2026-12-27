@@ -31,12 +31,10 @@ import org.futo.inputmethod.latin.uix.settings.SettingToggleDataStore
 import org.futo.inputmethod.latin.uix.settings.SettingToggleSharedPrefs
 import org.futo.inputmethod.latin.uix.settings.UserSettingsMenu
 import org.futo.inputmethod.latin.uix.theme.ThemeOption
-import org.futo.inputmethod.latin.uix.utils.TextContext
 import org.futo.inputmethod.v2keyboard.KeyboardSizingCalculator
 import java.util.Locale
 
 interface ActionInputTransaction {
-    val textContext: TextContext
     fun updatePartial(text: String)
     fun commit(text: String)
     fun cancel()
@@ -67,7 +65,6 @@ interface KeyboardManagerForAction {
     fun closeActionWindow()
     fun forceActionWindowAboveKeyboard(to: Boolean)
 
-    fun triggerSystemVoiceInput()
 
     fun getThemeProvider(): DynamicThemeProvider
 

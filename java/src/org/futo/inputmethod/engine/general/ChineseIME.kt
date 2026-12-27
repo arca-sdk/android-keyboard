@@ -57,17 +57,13 @@ import org.futo.inputmethod.latin.uix.SettingsKey
 import org.futo.inputmethod.latin.uix.actions.throwIfDebug
 import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.isDirectBootUnlocked
-import org.futo.inputmethod.latin.uix.namePreferenceKeyFor
 import org.futo.inputmethod.latin.uix.preferenceKeyFor
-import org.futo.inputmethod.latin.uix.setSetting
-import org.futo.inputmethod.latin.uix.settings.SettingsActivity
 import org.futo.inputmethod.latin.uix.settings.CollapsibleSection
 import org.futo.inputmethod.latin.uix.settings.DropDownPickerSettingItem
 import org.futo.inputmethod.latin.uix.settings.SettingToggleRaw
 import org.futo.inputmethod.latin.uix.settings.UserSetting
 import org.futo.inputmethod.latin.uix.settings.UserSettingsMenu
 import org.futo.inputmethod.latin.uix.settings.useDataStore
-import org.futo.inputmethod.latin.utils.ZipFileHelper
 import org.futo.inputmethod.latin.utils.toEnumOrNull
 import org.futo.inputmethod.v2keyboard.KeyboardLayoutSetV2
 import java.io.File
@@ -176,6 +172,8 @@ object ChineseIMESettings {
                 val (setting, setSetting) = useDataStore(PinyinSchemeSetting)
 
                 val availableEntries = remember {
+                    // The bundled pack includes every scheme, even before first use.
+                    if (ChineseIME.importedDictionary(context)?.isFile != true) return@remember PinyinScheme.entries
                     val sharedDir = ChineseIME.getShared(context)
                     val files = (sharedDir.listFiles() ?: emptyArray()).map { it.name.split('.').first() }.toSet()
                     PinyinScheme.entries.filter {
@@ -297,10 +295,6 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private val isZhuyin get() = layoutHint == "zhuyin"
     private val isBoshiamy get() = layoutHint == "boshiamy"
 
-    // Boshiamy has no candidates until the user imports a table
-    private val isBoshiamyTableMissing get() =
-        isBoshiamy && !ChineseBoshiamy.hasTable(helper.context)
-
     // Keys the preedit editor accepts besides letters
     private val editableKeys get() = if(isBoshiamy) ChineseBoshiamy.CodeKeys else ""
 
@@ -319,9 +313,6 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
     companion object {
         private const val TAG = "ChineseIME (rime)"
-
-        // The editor forwards only the word and its index. RIME candidates start at zero.
-        private const val BoshiamyTableNoticeIndex = SuggestedWordInfo.NOT_AN_INDEX
 
         @JvmStatic
         private val StrokeTransformation = mapOf(
@@ -373,41 +364,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             }
         }
 
-        val PreviouslyExtractedDictionaryName = SettingsKey(
-            stringPreferencesKey("ChineseDictionaryExtractedValue"),
-            ""
-        )
-        var localPrevExtractedDictionaryName: String? = null
-
-        fun resetSharedFromResources(context: Context, scope: CoroutineScope): Boolean {
-            val namePref = FileKind.Dictionary.namePreferenceKeyFor("zh")
-            val name = context.getSetting(namePref, "?")
-            if((localPrevExtractedDictionaryName ?: context.getSetting(PreviouslyExtractedDictionaryName)) == name) {
-                return false
-            }
-
-            try {
-                val filePath = context.getSetting(FileKind.Dictionary.preferenceKeyFor("zh"), "")
-                val file = File(context.applicationContext.getExternalFilesDir(null), filePath)
-                val shared = getShared(context)
-                shared.walkBottomUp()
-                    .fold(true) { res, it -> (it == shared || it.delete() || !it.exists()) && res }
-
-                // We are intentionally checking this only after deleting the shared directory
-                // This is because if the user deletes the dictionary file, we want to apply
-                // the deletion (TODO: It doesn't apply)
-                if(filePath.isEmpty()) return true
-                if(!file.exists()) return true
-
-                ZipFileHelper.extract(file, shared)
-
-                return true
-            } finally {
-                localPrevExtractedDictionaryName = name
-                scope.launch(Dispatchers.IO) {
-                    context.setSetting(PreviouslyExtractedDictionaryName.key, name)
-                }
-            }
+        internal fun importedDictionary(context: Context): File? {
+            val path = context.getSetting(FileKind.Dictionary.preferenceKeyFor("zh"), "")
+            return path.takeIf { it.isNotEmpty() }?.let { File(context.getExternalFilesDir(null), it) }
         }
     }
 
@@ -497,35 +456,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         helper.setPreedit(
             FloatingPreEdit.build(ped, this, currentTransformation, rawInput.text, editableKeys)
         )
-
-        // Shown from here, as the candidates stay empty and so don't get updated
-        if(isBoshiamyTableMissing) showBoshiamyTableNotice(ped.isNotEmpty())
     }.launchIn(coroScope)
-
-    /** Tells where to import a table, in place of the candidates there would be with one */
-    private fun showBoshiamyTableNotice(show: Boolean) {
-        if(!show) {
-            setNeutralSuggestionStrip()
-            return
-        }
-
-        val notice = arrayListOf(SuggestedWordInfo(
-            helper.context.getString(R.string.chinese_boshiamy_table_missing_notice),
-            "",
-            Int.MAX_VALUE,
-            1,
-            null,
-            SuggestedWordInfo.NOT_AN_INDEX,
-            SuggestedWordInfo.NOT_A_CONFIDENCE,
-            BoshiamyTableNoticeIndex,
-            null
-        ))
-        showSuggestionStrip(SuggestedWords(notice, notice, null, false, false, false, 0, 0, 0))
-    }
-
-    private fun openBoshiamyTableSettings() {
-        SettingsActivity.openToNavDest(helper.context, ChineseIMESettings.menu.navPath)
-    }
 
     // Editing replays a single code. A sixth key would commit into the editor itself,
     // triggering another replay of the same keys.
@@ -572,14 +503,6 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     override fun onFinishEdit(string: String, candidateWord: String?, candidateIndex: Int?) {
         if(!editingState.active) return
         updateEditJob?.cancel()
-
-        if(isBoshiamy && candidateIndex == BoshiamyTableNoticeIndex) {
-            editingState = EditingState.NotEditing
-            waitingToSelect = null
-            interruptInput()
-            openBoshiamyTableSettings()
-            return
-        }
 
         if(isBoshiamy && prevConfiguration?.boshiamyTableRevision != ChineseBoshiamy.tableRevision.value) {
             // Restoring the app's input connection can start a deployment. Replay only after
@@ -961,7 +884,19 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     fuzzyMode = fuzzy,
                     boshiamyTableRevision = if(isBoshiamy) ChineseBoshiamy.tableRevision.value else null
                 )
-                val reload = resetSharedFromResources(helper.context, helper.lifecycleScope) || reloadPending
+                val reload = withContext(Dispatchers.IO) {
+                    val context = helper.context
+                    val shared = getShared(context)
+                    val imported = importedDictionary(context)
+                    val openBundle = { context.assets.open(ChineseDictionary.Asset) }
+                    try {
+                        ChineseDictionary.install(shared, imported, openBundle)
+                    } catch (e: IOException) {
+                        if (imported == null) throw e
+                        Log.w(TAG, "Could not load imported dictionary, using bundled data", e)
+                        ChineseDictionary.install(shared, null, openBundle)
+                    }
+                } || reloadPending
                 // Closing the editor and restoring the input connection can request the same
                 // update twice. A history clear still needs to run after a timed-out deployment.
                 if(!clearHistory && config == previousTimeout && selectSchemaTimedOut) return@launch
@@ -1176,8 +1111,6 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 boshiamyEdit = null
                 if (suggestion.isKindOf(SuggestedWordInfo.KIND_UNDO)) {
                     connect?.commitText(suggestion.word, 1)
-                } else if (isBoshiamy && suggestion.mCandidateIndex == BoshiamyTableNoticeIndex) {
-                    openBoshiamyTableSettings()
                 } else {
                     coroScope.launch {
                         if(!rime.selectCandidate(suggestion.mCandidateIndex)) {

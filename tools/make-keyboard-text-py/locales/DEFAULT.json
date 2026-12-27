@@ -363,7 +363,6 @@
         "symbols_semicolon": ";",
         "symbols_percent": "%",
         "settings": "!icon/settings_key|!code/key_settings",
-        "shortcut": "!icon/shortcut_key|!code/key_shortcut",
         "action_next": "!hasLabels!,!text/label_next_key|!code/key_action_next",
         "action_previous": "!hasLabels!,!text/label_previous_key|!code/key_action_previous",
         "popular_domain": ".com",

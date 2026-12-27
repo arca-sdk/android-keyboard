@@ -236,7 +236,7 @@ object SettingsExporter {
 
         // Collect resources
         context.getExternalFilesDir(null)?.listFiles()?.filter { it.isFile }?.forEach { resourceFile ->
-            // if includeHeavyResources, then only include this if its not a .dict
+            if (resourceFile.name.startsWith("voiceinput_")) return@forEach
             if (resourceFile.extension == "dict" || includeHeavyResources) {
                 zipOut.putNextEntry(ZipEntry("ext/${resourceFile.name}"))
                 resourceFile.inputStream().use { it.copyTo(zipOut) }
@@ -377,6 +377,7 @@ object SettingsExporter {
                     onClipboardImportedFlow.emit(clipboardFile)
                 }
 
+                entry.name.startsWith("ext/voiceinput_") -> Unit // Obsolete models in older backups
                 entry.name.startsWith("ext/") -> {
                     File(extFilesDir, entry.name.splitSlash()).outputStream().use {
                         zipIn.copyTo(it)

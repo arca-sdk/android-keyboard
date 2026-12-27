@@ -12,14 +12,12 @@ import org.futo.inputmethod.latin.settings.Settings
 import org.futo.inputmethod.latin.uix.Action
 import org.futo.inputmethod.latin.uix.PreferenceUtils
 import org.futo.inputmethod.latin.uix.SettingsKey
-import org.futo.inputmethod.latin.uix.USE_SYSTEM_VOICE_INPUT
 import org.futo.inputmethod.latin.uix.actions.clipboard.ClipboardHistoryAction
 import org.futo.inputmethod.latin.uix.actions.fonttyper.FontTyperAction
-import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.setSettingBlocking
 
 // Note: indices must stay stable
-val AllActionsMap = mapOf(
+private val actionSlots = listOf(
     "emoji" to EmojiAction,
     "settings" to SettingsAction,
     "paste" to PasteAction,
@@ -27,8 +25,7 @@ val AllActionsMap = mapOf(
     "themes" to ThemeAction,
     "undo" to UndoAction,
     "redo" to RedoAction,
-    "voice_input" to VoiceInputAction,
-    "system_voice_input" to SystemVoiceInputAction,
+    null, null, // Retired IDs 7 and 8 must not trigger a different action on old layouts.
     "switch_language" to SwitchLanguageAction,
     "clipboard_history" to ClipboardHistoryAction,
     "mem_dbg" to MemoryDebugAction,
@@ -45,18 +42,17 @@ val AllActionsMap = mapOf(
     "font_typer" to FontTyperAction,
 )
 
-val ActionToId = AllActionsMap.entries.associate { it.value to it.key }
+val AllActionsMap = actionSlots.filterNotNull().toMap()
+private val ActionToId = AllActionsMap.entries.associate { it.value to it.key }
 
 val AllActions = AllActionsMap.values.toList().verifyNamesAreUnique()
-val AllActionKeys = AllActionsMap.keys.toList()
-
-val ActionIdToInt = AllActionsMap.entries.associate { it.key to AllActions.indexOf(it.value) }
+private val actionIds = actionSlots.mapIndexedNotNull { i, slot -> slot?.first?.let { it to i } }.toMap()
 
 val Action.keyCode
-    get() = AllActions.indexOf(this) + Constants.CODE_ACTION_0
+    get() = actionIds.getValue(ActionToId.getValue(this)) + Constants.CODE_ACTION_0
 
 val Action.keyCodeAlt
-    get() = AllActions.indexOf(this) + Constants.CODE_ALT_ACTION_0
+    get() = actionIds.getValue(ActionToId.getValue(this)) + Constants.CODE_ALT_ACTION_0
 
 // Name integers of actions must be unique
 private fun List<Action>.verifyNamesAreUnique(): List<Action> {
@@ -68,18 +64,7 @@ private fun List<Action>.verifyNamesAreUnique(): List<Action> {
 }
 
 object ActionRegistry {
-    fun getActionOverride(context: Context, action: Action): Action {
-        return if(action == VoiceInputAction || action == SystemVoiceInputAction) {
-            val useSystemVoiceInput = context.getSetting(USE_SYSTEM_VOICE_INPUT)
-            if(useSystemVoiceInput) {
-                SystemVoiceInputAction
-            } else {
-                VoiceInputAction
-            }
-        } else {
-            action
-        }
-    }
+    fun actionForId(id: Int): Action? = actionSlots.getOrNull(id)?.second
 
     fun parseAction(actionString: String): Int {
         val action = if(actionString.startsWith(KeyboardCodesSet.ACTION_CODE_PREFIX)) {
@@ -88,19 +73,19 @@ object ActionRegistry {
             actionString
         }
 
-        return action.toIntOrNull() ?: ActionIdToInt[action] ?: throw IllegalArgumentException("Unknown action $actionString")
+        return action.toIntOrNull() ?: actionIds[action] ?: throw IllegalArgumentException("Unknown action $actionString")
     }
 
     fun actionIdToName(context: Context, id: Int): String {
-        return context.getString(AllActions[id].name)
+        return actionForId(id)?.let { context.getString(it.name) }.orEmpty()
     }
 
     fun actionStringIdToIdx(id: String): Int {
-        return AllActionsMap.keys.indexOf(id)
+        return actionIds[id] ?: -1
     }
 
     fun actionToStringId(action: Action): String {
-        return AllActionsMap.entries.find { it.value == action }?.key ?: ""
+        return ActionToId[action].orEmpty()
     }
 }
 
@@ -263,10 +248,10 @@ fun String.toActionList(): List<Action> = split(",").mapNotNull { AllActionsMap[
 
 val DefaultActionSettings = mapOf(
     ActionCategory.ActionKey to listOf(EmojiAction),
-    ActionCategory.PinnedKey to listOf(VoiceInputAction),
+    ActionCategory.PinnedKey to emptyList(),
     ActionCategory.Favorites to listOfNotNull(if(IsDebug) MemoryDebugAction else null, SwitchLanguageAction, UndoAction, RedoAction, TextEditAction, ClipboardHistoryAction, ThemeAction, KeyboardModeAction),
     ActionCategory.More to listOf(), // Remaining actions get populated automatically by ensureWellFormed
-    ActionCategory.Disabled to listOf(MemoryDebugAction, SystemVoiceInputAction, BugViewerAction)
+    ActionCategory.Disabled to listOf(MemoryDebugAction, BugViewerAction)
 )
 
 val DefaultActionKey = DefaultActionSettings[ActionCategory.ActionKey]!!.firstOrNull()?.let {

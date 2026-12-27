@@ -3,7 +3,6 @@ plugins {
     id 'com.android.application' version '9.5.3'
     id 'org.jetbrains.kotlin.plugin.compose' version '2.5.0'
     id 'org.jetbrains.kotlin.plugin.serialization' version '2.5.0'
-    id 'com.android.library' version '9.5.3' apply false
 }
 
 def getVersionCode = { ->
@@ -367,7 +366,6 @@ android {
     buildFeatures {
         compose true
         viewBinding true
-        mlModelBinding true
         buildConfig true
     }
     androidResources {
@@ -419,8 +417,6 @@ dependencies {
     implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.13.0'
 
     implementation 'com.akuleshov7:ktoml-core:0.7.1'
-
-    implementation project(":voiceinput-shared")
 
     implementation "com.charleskorn.kaml:kaml:0.104.0"
 

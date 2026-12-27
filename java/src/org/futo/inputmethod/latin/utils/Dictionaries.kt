@@ -27,6 +27,10 @@ object Dictionaries {
         })
     }
 
+    // Chinese uses the bundled RIME archive instead of a raw binary word dictionary.
+    fun hasBuiltInDictionary(context: Context, locale: Locale) =
+        locale.language == "zh" || getDictionaryIfExists(context, locale, DictionaryKind.Any) != null
+
     fun getDictionaryIfExists(context: Context, locale: Locale?, kind: DictionaryKind): AssetFileAddress? {
         if(locale == null) return null
 

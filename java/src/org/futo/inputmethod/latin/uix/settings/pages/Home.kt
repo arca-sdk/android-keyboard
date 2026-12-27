@@ -33,9 +33,7 @@ import org.futo.inputmethod.latin.ATLCompat
 import org.futo.inputmethod.latin.BuildConfig
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.uix.LocalNavController
-import org.futo.inputmethod.latin.uix.SYSTEM_VOICE_INPUT_PACKAGE
 import org.futo.inputmethod.latin.uix.TextEditPopupActivity
-import org.futo.inputmethod.latin.uix.USE_SYSTEM_VOICE_INPUT
 import org.futo.inputmethod.latin.uix.settings.NavigationItem
 import org.futo.inputmethod.latin.uix.settings.NavigationItemStyle
 import org.futo.inputmethod.latin.uix.settings.UserSetting
@@ -102,25 +100,6 @@ val HomeScreenLite = UserSettingsMenu(
             navigateTo = PredictiveTextMenu.navPath,
             icon = R.drawable.text_prediction
         ),
-
-        UserSetting(
-            name = R.string.voice_input_settings_title
-        ) {
-            val navController = LocalNavController.current
-            val useExternal = useDataStoreValue(USE_SYSTEM_VOICE_INPUT)
-            val externalPkg = useDataStoreValue(SYSTEM_VOICE_INPUT_PACKAGE)
-            val name = usePackageReadableName(externalPkg)
-
-            NavigationItem(
-                title = stringResource(R.string.voice_input_settings_title),
-                style = NavigationItemStyle.HomePrimary,
-                subtitle = if(useExternal && name != null) {
-                    stringResource(R.string.voice_input_settings_builtin_disabled_notice2, name)
-                } else { null },
-                navigate = { navController!!.navigate(VoiceInputMenu.navPath) },
-                icon = painterResource(R.drawable.mic_fill)
-            )
-        },
 
         userSettingNavigationItem(
             title = R.string.action_settings_title,
