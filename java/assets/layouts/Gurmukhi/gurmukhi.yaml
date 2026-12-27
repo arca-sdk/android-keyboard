@@ -18,7 +18,7 @@ rows:
       - type: case
         normal:
           - ੍
-          - ' ਃ'
+          - 'ਃ'
         shifted: ਅ
       - type: case
         normal: ਾ

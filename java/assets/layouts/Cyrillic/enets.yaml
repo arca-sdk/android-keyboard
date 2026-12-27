@@ -6,7 +6,9 @@ rows:
     - { type: base, spec: "ё", attributes: { width: Grow } }
     - { type: base, spec: "ԑ", attributes: { width: Grow } }
     - { type: base, spec: "ӊ", attributes: { width: Grow } }
-    - { type: base, spec: "о̂", attributes: { width: Grow } }
+    - type: case
+      normal: { type: base, spec: "о̂", attributes: { width: Grow } }
+      shifted: { type: base, spec: "О̂", attributes: { width: Grow } }
     - { type: base, spec: "ˮ", attributes: { width: Grow } }
     - { type: base, spec: "ъ", attributes: { width: Grow } }
   - letters: й ц у к е н г ш щ з х

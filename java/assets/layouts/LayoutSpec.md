@@ -313,7 +313,7 @@ The `Keyboard` data class represents a keyboard layout definition, serving as th
 
 #### `languages`
 
-* **Description**: (optional) List of languages this layout is intended for. It will be displayed as an option for the specified languages.
+* **Description**: Language metadata used for previews and the developer layout list. To show a bundled layout in the language picker, register its layout ID under each supported locale in [mapping.yaml](mapping.yaml).
 * **Type**: `List<String>`
 * **Optional**: Yes
 * **Default Value**: empty list
