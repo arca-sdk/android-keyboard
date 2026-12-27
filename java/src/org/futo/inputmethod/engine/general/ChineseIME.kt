@@ -987,14 +987,21 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }
 
     override fun onFinishInput() {
+        val wasActive = inputActive
         inputActive = false
         boshiamyEdit = null
         keysWhileLoading.clear()
         if(editingState.active) return
-        prevSuggest = null
+        // Inactive collectors ignore RIME's empty updates. Clear our UI now,
+        // while the next keyboard hasn't taken over the suggestion strip yet.
+        if(wasActive) {
+            helper.setPreedit(null)
+            helper.updateUiInputState(true)
+            setNeutralSuggestionStrip()
+        }
+        waitingToSelect = null
+        rawInput.clear()
         coroScope.launch {
-            waitingToSelect = null
-            rawInput.clear()
             if(started) rime.clearComposition()
         }
     }
