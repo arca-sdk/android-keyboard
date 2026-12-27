@@ -33,8 +33,14 @@ This fork keeps its layouts in [java/assets/layouts](java/assets/layouts). The [
 ## Chinese input
 
 Add a Chinese layout in **Languages & Models**. Pinyin, Double Pinyin, Stroke, Zhuyin
-and Boshiamy work offline. RIME compiles the dictionaries on first use. The default
-Boshiamy table comes from Fcitx. Existing personal imports take precedence.
+and Boshiamy work offline. The default Boshiamy table comes from Fcitx. Personal
+imports take precedence.
+
+The keyboard prepares Zhuyin and Boshiamy in the background when you add them
+and after app updates. If you open the keyboard while setup is still running, it
+holds your keystrokes until the dictionary is ready. Imports of a Chinese dictionary
+or a personal Boshiamy table show **Chinese input is ready** once the affected
+Zhuyin or Boshiamy layouts have finished compiling.
 See [Chinese resource sources and licenses](java/assets/rime/README.md).
 
 ## Building

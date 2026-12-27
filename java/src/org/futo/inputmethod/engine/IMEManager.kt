@@ -15,10 +15,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.futo.inputmethod.annotations.UsedForTesting
 import org.futo.inputmethod.engine.general.ActionInputTransactionIME
-import org.futo.inputmethod.engine.general.GeneralIME
 import org.futo.inputmethod.engine.general.ChineseIME
+import org.futo.inputmethod.engine.general.ChineseRimeSetup
+import org.futo.inputmethod.engine.general.GeneralIME
 import org.futo.inputmethod.engine.general.JapaneseIME
 import org.futo.inputmethod.latin.LatinIME
+import org.futo.inputmethod.latin.SubtypesSetting
 import org.futo.inputmethod.latin.settings.Settings
 import org.futo.inputmethod.latin.settings.SettingsValues
 import org.futo.inputmethod.latin.uix.ActionInputTransaction
@@ -100,15 +102,35 @@ class IMEManager(
             }
         }
 
-        return imes.getOrPut(kind) {
-            kind.factory(helper).also {
-                if(created) it.onCreate()
-            }
-        }.also {
+        return getOrCreateIME(kind).also {
             if(activeIme != it) {
                 onImeChanged(activeIme, it)
             }
             activeIme = it
+        }
+    }
+
+    private fun getOrCreateIME(kind: IMEKind) = imes.getOrPut(kind) {
+        kind.factory(helper).also { if(created) it.onCreate() }
+    }
+
+    private var checkedSubtypes: Set<String>? = null
+
+    private fun preloadChinese() {
+        if(!created) return
+        val enabled = service.getSetting(SubtypesSetting)
+        if(checkedSubtypes == enabled || enabled.none { it.startsWith("zh") }) return
+        if(!service.isDirectBootUnlocked) return
+        checkedSubtypes = enabled
+
+        service.lifecycleScope.launch {
+            val layouts = withContext(Dispatchers.IO) {
+                ChineseRimeSetup.layoutsToPreload(service, enabled)
+            }
+            // A real switch or a history clear can have created the engine while loading
+            // the layouts. Never replace it or change which keyboard owns the editor.
+            if(!created || layouts.isEmpty() || enabled != service.getSetting(SubtypesSetting)) return@launch
+            (getOrCreateIME(IMEKind.Chinese) as ChineseIME).preload(layouts)
         }
     }
 
@@ -117,6 +139,7 @@ class IMEManager(
         if(service.isDirectBootUnlocked) ChineseIME.retryHistoryClear(service, null)
         created = true
         imes.forEach { it.value.onCreate() }
+        preloadChinese()
     }
 
     fun onDestroy() {
@@ -127,6 +150,7 @@ class IMEManager(
     fun onDeviceUnlocked() {
         ChineseIME.retryHistoryClear(service, imes[IMEKind.Chinese])
         imes.forEach { it.value.onDeviceUnlocked() }
+        preloadChinese()
     }
 
     private var inInput = false
@@ -135,6 +159,7 @@ class IMEManager(
         inInput = true
         startIme(ime)
         prevSelection = null
+        preloadChinese()
     }
 
     fun onFinishInput() {
@@ -159,11 +184,7 @@ class IMEManager(
         val keepChinese = IMEKind.Chinese.name in imesToClear && !ChineseIME.recordHistoryClear(service)
         IMEKind.entries.forEach { kind ->
             if(imesToClear.contains(kind.name)) {
-                imes.getOrPut(kind) {
-                    kind.factory(helper).also {
-                        if (created) it.onCreate()
-                    }
-                }.clearUserHistoryDictionaries()
+                getOrCreateIME(kind).clearUserHistoryDictionaries()
             }
         }
         val remaining = if(keepChinese) setOf(IMEKind.Chinese.name) else emptySet()

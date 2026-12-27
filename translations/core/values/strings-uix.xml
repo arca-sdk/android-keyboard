@@ -619,6 +619,10 @@
 
     <!-- Specific to Chinese input method -->
     <string name="chinese_settings_title">Chinese Input Settings</string>
+    <string name="chinese_input_preparing">Preparing Chinese input…</string>
+    <string name="chinese_input_ready">Chinese input is ready</string>
+    <string name="chinese_input_preparation_failed">Chinese input isn\'t ready. The keyboard will retry setup when you use Chinese.</string>
+    <string name="chinese_dictionary_import_failed">Couldn\'t import the Chinese dictionary. Please try again.</string>
     <string name="chinese_setting_search_tags">chinese, rime</string>
     <string name="chinese_setting_simplification">Simplification</string>
     <string name="chinese_setting_simplification_simplify_by_language_country">Default (by country)</string>
@@ -629,7 +633,7 @@
     <string name="chinese_setting_boshiamy_table">Boshiamy table</string>
     <string name="chinese_setting_boshiamy_table_builtin">Built-in Fcitx table. Tap to import your own IBus table.</string>
     <string name="chinese_setting_boshiamy_table_imported">%1$s, %2$d entries. Tap to replace it</string>
-    <string name="chinese_setting_boshiamy_table_importing">Importing…</string>
+    <string name="chinese_setting_boshiamy_table_importing">Preparing Boshiamy…</string>
     <string name="chinese_setting_boshiamy_table_remove">Use built-in Boshiamy table</string>
     <string name="chinese_setting_boshiamy_table_invalid">That file isn\'t a Boshiamy table for IBus</string>
     <string name="chinese_setting_boshiamy_table_failed">Couldn\'t import the table</string>

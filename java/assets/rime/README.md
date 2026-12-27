@@ -19,9 +19,10 @@ The archive includes its README and license files. FUTO credits the following da
 - [Double Pinyin](https://github.com/rime/rime-double-pinyin) under GPL-3.0
 - [OpenCC](https://github.com/BYVoid/OpenCC) under Apache-2.0
 
-On first use the keyboard unpacks the archive into RIME's shared directory. When updating
-the bundle, change the version in the filename and in `ChineseDictionary.Asset` so existing
-installations pick up the new data. An imported Chinese dictionary takes priority.
+The keyboard unpacks the archive into RIME's shared directory during background preparation
+or on first use. When updating the bundle, change the version in the filename and in
+`ChineseDictionary.Asset` so existing installations pick up the new data. An imported
+Chinese dictionary takes priority.
 
 ## Boshiamy
 
