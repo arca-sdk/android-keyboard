@@ -278,7 +278,8 @@ private object GlyphCoverage {
 
 class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAccessor, PreEditListener {
 
-    @Volatile private lateinit var rime: Rime
+    private lateinit var rime: Rime
+    @Volatile private var started = false
     private var inputActive = false
     private val connect get() = helper.getCurrentInputConnection()
     private val coroScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -335,6 +336,26 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         private val cleanup = RimeCleanup()
         private val backgroundDeployment = mutableStateOf(false)
         private var runningIme: ChineseIME? = null
+
+        // The backup replaces RIME's entire directory. Let native maintenance finish
+        // and close any open databases before the first file is removed. Capture the
+        // owner now, since the service can unbind while waiting for the queue.
+        internal suspend fun <T> restoreSettings(save: suspend () -> T): T {
+            val ime = runningIme
+            return cleanup.prepare {
+                if(ime != null && ime.started) {
+                    ime.updateConfig() // Hold new keys until the restored session opens.
+                    ime.keyLock.withLock {
+                        ime.started = false
+                        ime.deployedConfigurations.clear()
+                        ime.prevConfiguration = null
+                        ime.rime.clearComposition()
+                        withContext(Dispatchers.IO) { ime.rime.shutdown() }
+                    }
+                }
+                withContext(Dispatchers.IO) { save() }
+            }
+        }
 
         // On Main, either hand off to the keyboard or reserve RIME before yielding.
         // A service created during this job waits in updateConfig until shutdown.
@@ -411,13 +432,20 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
     private suspend fun startRime(
         setup: ChineseRimeSetup, deployment: Collection<ChineseGeneratedSchemas> = emptyList()
-    ) {
-        withContext(Dispatchers.IO) {
-            rime = setup.start(deployment)
+    ): Boolean {
+        val first = !::rime.isInitialized
+        val accepted = withContext(Dispatchers.IO) {
+            val (session, success) = setup.start(deployment, if(first) null else rime)
+            rime = session
+            started = true
+            success
         }
-        subscribeToRimeMessage()
-        subscribeToRimePreedit()
-        subscribeToRimeCandidates()
+        if(first) {
+            subscribeToRimeMessage()
+            subscribeToRimePreedit()
+            subscribeToRimeCandidates()
+        }
+        return accepted
     }
 
     private fun handlePassByMessage(x11Code: Int, mask: Int) {
@@ -673,7 +701,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         val interrupted = pendingImport
         pendingImport = null
         cleanup.shutdown(coroScope) {
-            if(::rime.isInitialized) rime.shutdown()
+            if(started) rime.shutdown()
         }
         interrupted?.finished?.complete(false)
     }
@@ -703,18 +731,18 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 val prepared = setup.prepareSchema(config)
                 prepared to (!reload && deployed == null && prepared.hasCurrentBuild())
             }
-            if(!::rime.isInitialized && !reusable) {
+            if(!started && !reusable) {
                 // On an immediate first open, give RIME the final list before startup.
                 // Otherwise it can begin compiling the pack's defaults first.
                 rimeLoading.value = true
-                startRime(setup, listOf(files))
+                if(!startRime(setup, listOf(files))) return false
             } else {
-                if(!::rime.isInitialized) startRime(setup)
+                if(!started) startRime(setup)
                 if(reusable && rime.awaitSchema(schema, cached = true)) return true
                 rimeLoading.value = true
                 deployedConfigurations.remove(schema)
                 withContext(Dispatchers.IO) { files.beginDeployment() }
-                rime.deploy()
+                if(!rime.deploy()) return false
             }
             files
         }
@@ -748,7 +776,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     ) {
         // A backup can contain a different, fully compiled table under the same
         // schema name. The running native session still maps the previous files.
-        val reload = ::rime.isInitialized && (source == ChinesePreparation.Source.Restore || reloadPending)
+        val reload = started && (source == ChinesePreparation.Source.Restore || reloadPending)
         reloadPending = false
         val batch = setup.prepareBatch(layouts, reload, importingDictionary = source == ChinesePreparation.Source.Dictionary)
         check(!userDataClearPending && !reloadPending) { "Chinese resources changed during preparation" }
@@ -756,13 +784,15 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         // A switch during preparation joins this update and rechecks the actual layout
         // and settings before sending keys. Start only once for the entire batch.
         if(batch.deploy) rimeLoading.value = true
-        if(!::rime.isInitialized) {
-            startRime(setup, if(batch.deploy) batch.files.values else emptyList())
+        if(!started) {
+            check(startRime(setup, if(batch.deploy) batch.files.values else emptyList())) {
+                "RIME refused the initial deployment"
+            }
         } else if(batch.deploy) {
             deployedConfigurations.clear()
             prevConfiguration = null
             withContext(Dispatchers.IO) { batch.files.values.forEach { it.beginDeployment() } }
-            rime.deploy()
+            check(rime.deploy()) { "RIME refused the replacement deployment" }
         } else if(batch.files.keys.all { deployedConfigurations[it.schema] == it }) {
             return // An earlier update already selected this build.
         }
@@ -841,13 +871,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             return
         }
         configuring = true
-        coroScope.launch {
+        cleanup.launch(coroScope) {
             // onStartInput and onLayoutUpdated can both request this update in the same turn.
             configUpdatePending = false
             var timedOut: Configuration? = null
             try {
-                if(!::rime.isInitialized) {
-                    cleanup.awaitCompletion()
+                if(!started) {
                     // Storage might have been unavailable when the service tried to finish a clear.
                     if(helper.context.isDirectBootUnlocked && pendingClear(helper.context).exists()) {
                         userDataClearPending = true
@@ -879,7 +908,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     return@launch
                 }
                 if(clearHistory) {
-                    if(!::rime.isInitialized) startRime(setup())
+                    if(!started) startRime(setup())
                     // Hold new keys and finish any input already sent to RIME before shutdown.
                     // A Boshiamy space, for example, can take several calls under keyLock.
                     rimeLoading.value = true
@@ -910,7 +939,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
                     val result = selectSchema(setup, config, clearHistory, reload)
                     if(!result) {
-                        Log.e(TAG, "Failed to select schema 3 minutes after deployment!")
+                        Log.e(TAG, "Failed to deploy or select Chinese schema")
                         selectSchemaTimedOut = true
                         timedOut = config
                         reloadPending = true
@@ -966,7 +995,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         coroScope.launch {
             waitingToSelect = null
             rawInput.clear()
-            if(::rime.isInitialized) rime.clearComposition()
+            if(started) rime.clearComposition()
         }
     }
 
@@ -976,7 +1005,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private fun interruptInput(text: CharSequence? = null) {
         coroScope.launch {
             rawInput.clear()
-            if(::rime.isInitialized) rime.clearComposition()
+            if(started) rime.clearComposition()
         }
         connect?.finishComposingText()
         if (text != null) {
@@ -1047,7 +1076,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
             // Other input (e.g. an emoji or a cursor key) acts immediately rather than through
             // RIME, so it can't be ordered after held keys. Only handle it if none are held
-            if(keysWhileLoading.isNotEmpty()) return
+            if(!started || keysWhileLoading.isNotEmpty()) return
         }
 
         // An emoji or cursor key can still reach here during loading. Resolve the saved
@@ -1202,7 +1231,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         }
         boshiamyEdit = null
         coroScope.launch {
-            val preedit = if(::rime.isInitialized) rime.getPreedit() else ""
+            val preedit = if(started) rime.getPreedit() else ""
             var reserved: String
             when {
                 preedit.endsWith(selection) -> {
@@ -1220,7 +1249,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 }
             }
             rawInput.clear()
-            if(::rime.isInitialized) rime.clearComposition()
+            if(started) rime.clearComposition()
             val info = arrayListOf(SuggestedWordInfo(
                 reserved,
                 "",

@@ -46,7 +46,8 @@ internal object ChinesePreparation {
         context: Context, source: Source, save: suspend () -> T
     ): Pair<T, Result> = withContext(NonCancellable + Dispatchers.Main.immediate) {
         lock.withLock {
-            val saved = withContext(Dispatchers.IO) { save() }
+            val saved = if(source == Source.Restore) ChineseIME.restoreSettings(save)
+                else withContext(Dispatchers.IO) { save() }
             saved to prepare(context.applicationContext, source)
         }
     }

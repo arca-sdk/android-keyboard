@@ -31,10 +31,7 @@ class RimeCleanupTest {
 
         cleanup.shutdown(engine) { events.add("shutdown") }
         cleanup.enqueue { events.add("clear") }
-        val replacement = launch {
-            cleanup.awaitCompletion()
-            events.add("restart")
-        }
+        val replacement = cleanup.launch(this) { events.add("restart") }
         yield()
         assertFalse(replacement.isCompleted)
         assertEquals(emptyList<String>(), events)
@@ -57,8 +54,7 @@ class RimeCleanupTest {
         yield()
         assertEquals(emptyList<Int>(), events)
         allowCleanup.complete(Unit)
-        cleanup.awaitCompletion()
-        assertEquals(listOf(1, 2), events)
+        cleanup.prepare { assertEquals(listOf(1, 2), events) }
     }
 
     @Test(timeout = 5000)
@@ -73,16 +69,36 @@ class RimeCleanupTest {
                 events.add("shutdown")
             }
         }
-        val keyboard = launch {
-            cleanup.awaitCompletion()
-            events.add("keyboard")
-        }
+        val keyboard = cleanup.launch(this) { events.add("keyboard") }
         yield()
         assertEquals(listOf("start"), events)
         finish.complete(Unit)
         keyboard.join()
         background.join()
         assertEquals(listOf("start", "shutdown", "keyboard"), events)
+    }
+
+    @Test(timeout = 5000)
+    fun restoreRunsBetweenTheLiveBuildAndTheNextConfiguration() = runBlocking {
+        val queue = RimeCleanup(this)
+        val finish = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        queue.launch(this) {
+            events.add("building")
+            finish.await()
+            events.add("built")
+        }
+        yield()
+        val restore = launch(start = CoroutineStart.UNDISPATCHED) {
+            queue.prepare { events.add("restore") }
+        }
+        val reopen = queue.launch(this) { events.add("reopen") }
+        yield()
+        assertFalse(restore.isCompleted)
+        assertFalse(reopen.isCompleted)
+        finish.complete(Unit)
+        reopen.join()
+        assertEquals(listOf("building", "built", "restore", "reopen"), events)
     }
 
     @Test(timeout = 5000)
@@ -94,7 +110,7 @@ class RimeCleanupTest {
             cleanup.prepare { error("Cancelled preparation ran") }
         }
         background.cancel()
-        val keyboard = launch { cleanup.awaitCompletion() }
+        val keyboard = cleanup.launch(this) {}
         yield()
         assertFalse(keyboard.isCompleted)
         finish.complete(Unit)

@@ -50,6 +50,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.futo.inputmethod.engine.GlobalIMEMessage
 import org.futo.inputmethod.engine.IMEMessage
+import org.futo.inputmethod.engine.general.ChineseDictionary
 import org.futo.inputmethod.engine.general.ChinesePreparation
 import org.futo.inputmethod.engine.general.ChineseRimeSetup
 import org.futo.inputmethod.latin.Dictionary
@@ -88,7 +89,6 @@ import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.zip.ZipFile
 
 
 data class InputLanguage(
@@ -779,9 +779,7 @@ class ImportResourceActivity : ComponentActivity() {
                         checkNotNull(app.contentResolver.openInputStream(source)).use { input ->
                             temporary.outputStream().use { output -> input.copyTo(output) }
                         }
-                        ZipFile(temporary).use { archive ->
-                            check((archive.getEntry("default.yaml")?.size ?: 0L) > 0L)
-                        }
+                        ChineseDictionary.validateImport(temporary)
                         check(temporary.renameTo(File(directory, filename)))
                     } finally {
                         temporary.delete()

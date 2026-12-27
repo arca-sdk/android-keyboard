@@ -29,16 +29,21 @@ internal class RimeCleanup(
         }
     }
 
+    // Each live configuration must reserve the same queue as a restore. Waiting
+    // only at first startup would let a restore delete files under a running build.
+    fun launch(engine: CoroutineScope, action: suspend CoroutineScope.() -> Unit) =
+        engine.launch { prepare { action() } }
+
     // The job owns cancellation, but a stopped job must never let the next service
     // skip a preceding shutdown or race a native call that is still unwinding.
-    suspend fun prepare(action: suspend () -> Unit) {
+    suspend fun <T> prepare(action: suspend () -> T): T {
         val previous = pending
         val complete = CompletableDeferred<Unit>()
         pending = complete
         try {
             withContext(NonCancellable) { previous?.join() }
             currentCoroutineContext().ensureActive()
-            action()
+            return action()
         } finally {
             complete.complete(Unit)
         }
@@ -52,9 +57,5 @@ internal class RimeCleanup(
             work.join()
             stop()
         }
-    }
-
-    suspend fun awaitCompletion() {
-        pending?.join()
     }
 }

@@ -38,6 +38,17 @@ class ChineseDictionaryTest {
     }
 
     @Test
+    fun rejectMalformedReplacementBeforePublishingIt() {
+        ChineseDictionary.validateImport(bundle)
+        val imported = folder.newFile("broken.dict")
+        ZipOutputStream(imported.outputStream()).use {
+            it.putNextEntry(ZipEntry("default.yaml"))
+            it.write("config_version: [unclosed\nschema_list: [".toByteArray())
+        }
+        assertThrows(IllegalArgumentException::class.java) { ChineseDictionary.validateImport(imported) }
+    }
+
+    @Test
     fun cleanInstallProvidesSharedDataForEveryLayoutAndRepairsMissingFiles() {
         assertTrue(ChineseDictionary.install(shared, null) { bundle.inputStream() })
         for (path in listOf(
@@ -60,7 +71,9 @@ class ChineseDictionaryTest {
             it.putNextEntry(ZipEntry("default.yaml"))
             it.write("custom".toByteArray())
         }
+        val compiled = File(folder.newFolder("user", "build"), "default.yaml").apply { writeText("old") }
         assertTrue(ChineseDictionary.install(shared, imported) { error("Override expected") })
+        assertFalse(compiled.exists())
         assertEquals("custom", File(shared, "default.yaml").readText())
         assertTrue(imported.delete())
         assertTrue(ChineseDictionary.install(shared, imported) { bundle.inputStream() })

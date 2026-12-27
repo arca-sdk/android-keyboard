@@ -95,17 +95,19 @@ internal class ChineseRimeSetup private constructor(
         val openBundle = { context.assets.open(ChineseDictionary.Asset) }
         if(importing) check(imported?.isFile == true) { "Missing imported Chinese dictionary" }
         try {
-            ChineseDictionary.install(shared, imported, openBundle)
+            ChineseDictionary.install(shared, imported, force = importing, openAsset = openBundle)
         } catch(e: IOException) {
             // A damaged override should never prevent typing. During an explicit
             // import, report the failure instead of claiming the override is ready.
             if(importing || imported == null) throw e
             Log.w("ChineseRimeSetup", "Could not load imported dictionary, using bundled data", e)
-            ChineseDictionary.install(shared, null, openBundle)
+            ChineseDictionary.install(shared, null, openAsset = openBundle)
         }
     }
 
-    fun start(deployment: Collection<ChineseGeneratedSchemas>): Rime {
+    fun start(
+        deployment: Collection<ChineseGeneratedSchemas>, existing: Rime? = null
+    ): Pair<Rime, Boolean> {
         val shared = getShared(context)
         val user = getUser(context)
         shared.mkdirs()
@@ -118,11 +120,11 @@ internal class ChineseRimeSetup private constructor(
         }
 
         deployment.forEach { it.beginDeployment() }
-        return Rime(shared.path, user.path, context.packageName).also {
-            // Cached startup can return false with a usable session. Schema
-            // selection below tells us when RIME is ready for input.
-            it.startup(deployment.isNotEmpty())
-        }
+        val session = existing ?: Rime(shared.path, user.path, context.packageName)
+        // A cached startup can return false with a usable session. A requested
+        // deployment must actually start before selection can certify a build.
+        val accepted = session.startup(deployment.isNotEmpty())
+        return session to (deployment.isEmpty() || accepted)
     }
 
     data class Layout(val locale: Locale, val hint: String) {
@@ -270,8 +272,9 @@ internal class ChineseRimeSetup private constructor(
 
     /** Called on IO while the keyboard is absent. Only the compiled files need to survive. */
     suspend fun deployOffline(batch: Batch) {
-        val rime = start(batch.files.values)
+        val (rime, accepted) = start(batch.files.values)
         try {
+            check(accepted) { "RIME refused the background deployment" }
             check(batch.select(rime::awaitSchema)) { "Could not verify compiled Chinese dictionaries" }
         } finally {
             rime.shutdown()
