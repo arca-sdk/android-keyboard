@@ -24,16 +24,19 @@ import androidx.compose.ui.res.booleanResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.futo.inputmethod.latin.BuildConfig
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.uix.SettingsKey
+import org.futo.inputmethod.latin.uix.dataStore
 import org.futo.inputmethod.latin.uix.getSetting
-import org.futo.inputmethod.latin.uix.setSetting
 import org.futo.inputmethod.latin.uix.settings.SettingItem
 import org.futo.inputmethod.latin.uix.settings.pages.ParagraphText
 import org.futo.inputmethod.latin.uix.settings.pages.PaymentSurface
@@ -49,15 +52,16 @@ val DEFER_MANUAL_UPDATE_UNTIL = longPreferencesKey("defer_manual_update_until")
 val DEFERMENT_VERSION = intPreferencesKey("defer_manual_update_version")
 const val MANUAL_UPDATE_PERIOD_MS = 1000L * 60L * 60L * 24L * 7L * 10L // Every ten weeks (~2.5 months)
 
-suspend fun deferManualUpdate(context: Context) {
-    context.setSetting(
-        DEFER_MANUAL_UPDATE_UNTIL,
-        System.currentTimeMillis() + MANUAL_UPDATE_PERIOD_MS
-    )
-    context.setSetting(
-        DEFERMENT_VERSION,
-        BuildConfig.VERSION_CODE
-    )
+suspend fun deferManualUpdate(context: Context, recordVersion: Boolean = false) {
+    // DataStore runs edits on the caller's dispatcher. The first language switch
+    // can synchronously queue behind this startup edit while holding the UI thread.
+    withContext(Dispatchers.IO) {
+        context.dataStore.edit {
+            if(recordVersion) it[LAST_VERSION] = BuildConfig.VERSION_CODE.toLong()
+            it[DEFER_MANUAL_UPDATE_UNTIL] = System.currentTimeMillis() + MANUAL_UPDATE_PERIOD_MS
+            it[DEFERMENT_VERSION] = BuildConfig.VERSION_CODE
+        }
+    }
 }
 
 suspend fun isManualUpdateTimeExpired(context: Context): Boolean {
@@ -77,8 +81,7 @@ suspend fun isManualUpdateTimeExpired(context: Context): Boolean {
 val LAST_VERSION = longPreferencesKey("last_version")
 suspend fun autoDeferManualUpdateIfNeeded(context: Context) {
     if(context.getSetting(LAST_VERSION, 0L) != BuildConfig.VERSION_CODE.toLong()) {
-        context.setSetting(LAST_VERSION, BuildConfig.VERSION_CODE.toLong())
-        deferManualUpdate(context)
+        deferManualUpdate(context, recordVersion = true)
     }
 }
 
