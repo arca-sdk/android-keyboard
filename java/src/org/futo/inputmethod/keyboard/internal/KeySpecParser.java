@@ -247,6 +247,9 @@ public final class KeySpecParser {
         final String iconName = getBeforeLabelEnd(keySpec, labelEnd)
                 .substring(KeyboardIconsSet.PREFIX_ICON.length());
 
+        if (KeyboardCodesSet.isRetiredVoiceAction(iconName) || "shortcut_key".equals(iconName)) {
+            return KeyboardIconsSet.ICON_UNDEFINED;
+        }
         if(!KeyboardIconsSet.iconExists(iconName)) {
             throw new IllegalArgumentException("Icon does not exist: " + iconName);
         }

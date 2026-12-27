@@ -23,6 +23,8 @@ import android.test.suitebuilder.annotation.SmallTest;
 
 import org.futo.inputmethod.latin.common.Constants;
 
+import java.util.Locale;
+
 @SmallTest
 public final class KeySpecParserTests extends KeySpecParserTestsBase {
     @Override
@@ -51,5 +53,18 @@ public final class KeySpecParserTests extends KeySpecParserTestsBase {
                 null, null, ICON_UNDEFINED, CODE_UNSPECIFIED);
         assertParser("Empty spec", "",
                 null, null, ICON_UNDEFINED, CODE_UNSPECIFIED);
+    }
+
+    public void testRetiredVoiceKeysInCustomLayouts() {
+        for (String name : new String[] {"voice_input", "system_voice_input", "7", "8"}) {
+            String spec = "!icon/action_" + name + "|!code/action_" + name;
+            assertEquals(ICON_UNDEFINED, KeySpecParser.getIconId(spec));
+            assertEquals(CODE_UNSPECIFIED, KeySpecParser.getCode(spec));
+            assertNull(KeySpecParser.getOutputText(spec));
+            assertEquals(CODE_UNSPECIFIED, new MoreKeySpec(spec, false, Locale.ENGLISH).mCode);
+        }
+        assertParser("Old shortcut", "!icon/shortcut_key|!code/key_shortcut",
+                null, null, ICON_UNDEFINED, CODE_UNSPECIFIED);
+        assertEquals(Constants.CODE_ACTION_0 + 9, KeyboardCodesSet.getCode("action_switch_language"));
     }
 }
