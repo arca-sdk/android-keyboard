@@ -18,8 +18,6 @@ package org.futo.inputmethod.latin;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.inputmethodservice.InputMethodService;
-import android.os.AsyncTask;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
@@ -30,9 +28,7 @@ import android.view.inputmethod.InputMethodSubtype;
 import org.futo.inputmethod.annotations.UsedForTesting;
 import org.futo.inputmethod.compat.InputMethodManagerCompatWrapper;
 import org.futo.inputmethod.latin.settings.Settings;
-import org.futo.inputmethod.latin.uix.DataStoreHelper;
 import org.futo.inputmethod.latin.uix.PreferenceUtils;
-import org.futo.inputmethod.latin.uix.SettingsKt;
 import org.futo.inputmethod.latin.utils.AdditionalSubtypeUtils;
 import org.futo.inputmethod.latin.utils.SubtypeLocaleUtils;
 
@@ -41,7 +37,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -66,10 +61,6 @@ public class RichInputMethodManager {
     private InputMethodManagerCompatWrapper mImmWrapper;
     private InputMethodInfoCache mInputMethodInfoCache;
     private RichInputMethodSubtype mCurrentRichInputMethodSubtype;
-
-    private String mShortcutPackage;
-    private InputMethodInfo mShortcutInputMethodInfo;
-    private InputMethodSubtype mShortcutSubtype;
 
     private static final int INDEX_NOT_FOUND = -1;
 
@@ -183,7 +174,6 @@ public class RichInputMethodManager {
 
     public void onSubtypeChanged(@Nonnull final InputMethodSubtype newSubtype) {
         updateCurrentSubtype(newSubtype);
-        updateShortcutIme();
         if (DEBUG) {
             Log.w(TAG, "onSubtypeChanged: " + mCurrentRichInputMethodSubtype.getNameForLogging());
         }
@@ -231,7 +221,6 @@ public class RichInputMethodManager {
     public void refreshSubtypeCaches() {
         mInputMethodInfoCache.clear();
         updateCurrentSubtype(Subtypes.INSTANCE.getActiveSubtype(mContext));
-        updateShortcutIme();
     }
 
     public boolean shouldOfferSwitchingToNextInputMethod(final IBinder binder,
@@ -274,103 +263,6 @@ public class RichInputMethodManager {
 
     private void updateCurrentSubtype(@Nullable final InputMethodSubtype subtype) {
         mCurrentRichInputMethodSubtype = RichInputMethodSubtype.getRichInputMethodSubtype(subtype);
-    }
-
-    private void updateShortcutIme() {
-        if (DEBUG) {
-            Log.d(TAG, "Update shortcut IME from : "
-                    + (mShortcutInputMethodInfo == null
-                            ? "<null>" : mShortcutInputMethodInfo.getId()) + ", "
-                    + (mShortcutSubtype == null ? "<null>" : (
-                            mShortcutSubtype.getLocale() + ", " + mShortcutSubtype.getMode())));
-        }
-
-        mShortcutPackage = DataStoreHelper.getSetting(SettingsKt.getSYSTEM_VOICE_INPUT_PACKAGE());
-        if(mShortcutPackage.isEmpty()) {
-            mShortcutPackage = null;
-        }
-
-
-
-        mShortcutInputMethodInfo = null;
-        mShortcutSubtype = null;
-
-        if(mShortcutPackage != null) {
-            final List<InputMethodInfo> inputMethodList = getInputMethodManager().getEnabledInputMethodList();
-            for (final InputMethodInfo imi : inputMethodList) {
-                if(!mShortcutPackage.equals(imi.getPackageName())) continue;
-
-                mShortcutInputMethodInfo = imi;
-                final List<InputMethodSubtype> subtypes = getInputMethodManager()
-                        .getEnabledInputMethodSubtypeList(imi, true);
-
-                for(int i=0; i<subtypes.size(); i++) {
-                    final InputMethodSubtype subtype = imi.getSubtypeAt(i);
-                    if ("voice".equals(subtype.getMode())) {
-                        mShortcutSubtype = subtype;
-                        break;
-                    }
-                }
-
-                break;
-            }
-        } else {
-            // Fallback to first one. If package no longer exists, we do not set any shortcut at all
-            final Map<InputMethodInfo, List<InputMethodSubtype>> shortcuts =
-                    getInputMethodManager().getShortcutInputMethodsAndSubtypes();
-            for (final InputMethodInfo imi : shortcuts.keySet()) {
-                final List<InputMethodSubtype> subtypes = shortcuts.get(imi);
-                mShortcutInputMethodInfo = imi;
-                mShortcutSubtype = subtypes.size() > 0 ? subtypes.get(0) : null;
-                break;
-            }
-        }
-
-
-        if (DEBUG) {
-            Log.d(TAG, "Update shortcut IME to : "
-                    + (mShortcutInputMethodInfo == null
-                            ? "<null>" : mShortcutInputMethodInfo.getId()) + ", "
-                    + (mShortcutSubtype == null ? "<null>" : (
-                            mShortcutSubtype.getLocale() + ", " + mShortcutSubtype.getMode()))
-                    + " tgt=" + (mShortcutPackage == null ? "<null>" : mShortcutPackage));
-        }
-    }
-
-    public boolean switchToShortcutIme(final InputMethodService context) {
-        if (mShortcutInputMethodInfo == null) {
-            return false;
-        }
-
-        final String imiId = mShortcutInputMethodInfo.getId();
-        switchToTargetIME(imiId, mShortcutSubtype, context);
-        return true;
-    }
-
-    private void switchToTargetIME(final String imiId, final InputMethodSubtype subtype,
-            final InputMethodService context) {
-        final IBinder token = context.getWindow().getWindow().getAttributes().token;
-        if (token == null) {
-            return;
-        }
-        final InputMethodManager imm = getInputMethodManager();
-        new AsyncTask<Void, Void, Void>() {
-            @Override
-            protected Void doInBackground(Void... params) {
-                imm.setInputMethodAndSubtype(token, imiId, subtype);
-                return null;
-            }
-        }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
-    }
-
-    public boolean isShortcutImeReady() {
-        if (mShortcutInputMethodInfo == null) {
-            return false;
-        }
-        if (mShortcutSubtype == null) {
-            return true;
-        }
-        return true;
     }
 
     public List<InputMethodInfo> getEnabledInputMethodList() {

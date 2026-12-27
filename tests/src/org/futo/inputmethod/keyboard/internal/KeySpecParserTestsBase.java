@@ -254,6 +254,9 @@ abstract class KeySpecParserTestsBase extends AndroidTestCase {
         assertParser("Settings as more key", "!text/keyspec_settings",
                 null, null, mSettingsIconId, mCodeSettings);
 
+        assertParser("Retired shortcut", "!text/keyspec_shortcut",
+                null, null, ICON_UNDEFINED, CODE_UNSPECIFIED);
+
         assertParser("Action next as more key", "!text/label_next_key|!code/key_action_next",
                 "Next", null, ICON_UNDEFINED, mCodeActionNext);
 

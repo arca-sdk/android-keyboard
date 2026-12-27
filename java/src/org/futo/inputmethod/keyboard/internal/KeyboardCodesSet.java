@@ -34,7 +34,17 @@ public final class KeyboardCodesSet {
         // This utility class is not publicly instantiable.
     }
 
+    // Saved layouts can refer to the removed actions by either name or stable slot.
+    // Treat them as empty keys without making them available in the action editor.
+    static boolean isRetiredVoiceAction(final String name) {
+        return "action_voice_input".equals(name) || "action_system_voice_input".equals(name)
+                || "action_7".equals(name) || "action_8".equals(name);
+    }
+
     public static int getCode(final String name) {
+        if (isRetiredVoiceAction(name) || "key_shortcut".equals(name)) {
+            return CODE_UNSPECIFIED;
+        }
         if(name.startsWith(ACTION_CODE_PREFIX)) {
             int id = CODE_ACTION_0 + ActionRegistry.INSTANCE.parseAction(name);
             if(id >= CODE_UNSPECIFIED) throw new RuntimeException("Action ID too high!");
@@ -55,7 +65,6 @@ public final class KeyboardCodesSet {
         "key_output_text",
         "key_delete",
         "key_settings",
-        "key_shortcut",
         "key_action_next",
         "key_action_previous",
         "key_shift_enter",
@@ -83,7 +92,6 @@ public final class KeyboardCodesSet {
         Constants.CODE_OUTPUT_TEXT,
         Constants.CODE_DELETE,
         Constants.CODE_SETTINGS,
-        Constants.CODE_SHORTCUT,
         Constants.CODE_ACTION_NEXT,
         Constants.CODE_ACTION_PREVIOUS,
         Constants.CODE_SHIFT_ENTER,

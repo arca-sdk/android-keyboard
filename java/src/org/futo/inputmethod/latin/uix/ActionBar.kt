@@ -149,7 +149,6 @@ import kotlin.math.roundToInt
  *
  * The [>] button expands the action bar, replacing word predictions with actions the user can take.
  * Actions have little icons which perform an action. Some examples:
- * - Microphone: opens the voice input menu
  * - Undo/Redo
  * - Text editing: switches to the text editing menu
  * - Settings: opens the keyboard settings menu
@@ -157,7 +156,7 @@ import kotlin.math.roundToInt
  *
  * Generally there are a few kinds of actions:
  * - Take an action on the text being typed (undo/redo)
- * - Switch from the keyboard UI to something else (voice input, text editing)
+ * - Switch from the keyboard UI to another view (e.g. text editing)
  * - Open an app (settings, report)
  *
  * The UIX effort is to modernize the AOSP Keyboard by replacing and extending

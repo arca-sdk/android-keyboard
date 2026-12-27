@@ -31,23 +31,6 @@ public final class Constants {
 
     public static final class ImeOption {
         /**
-         * The private IME option used to indicate that no microphone should be shown for a given
-         * text field. For instance, this is specified by the search dialog when the dialog is
-         * already showing a voice search button.
-         *
-         * @deprecated Use {@link ImeOption#NO_MICROPHONE} with package name prefixed.
-         */
-        @SuppressWarnings("dep-ann")
-        public static final String NO_MICROPHONE_COMPAT = "nm";
-
-        /**
-         * The private IME option used to indicate that no microphone should be shown for a given
-         * text field. For instance, this is specified by the search dialog when the dialog is
-         * already showing a voice search button.
-         */
-        public static final String NO_MICROPHONE = "noMicrophoneKey";
-
-        /**
          * The private IME option used to indicate that no settings key should be shown for a given
          * text field.
          */
@@ -237,7 +220,6 @@ public final class Constants {
     public static final int CODE_OUTPUT_TEXT = -4;
     public static final int CODE_DELETE = -5;
     public static final int CODE_SETTINGS = -6;
-    public static final int CODE_SHORTCUT = -7;
     public static final int CODE_ACTION_NEXT = -8;
     public static final int CODE_ACTION_PREVIOUS = -9;
     public static final int CODE_LANGUAGE_SWITCH = -10;
@@ -276,7 +258,6 @@ public final class Constants {
         case CODE_OUTPUT_TEXT: return "text";
         case CODE_DELETE: return "delete";
         case CODE_SETTINGS: return "settings";
-        case CODE_SHORTCUT: return "shortcut";
         case CODE_ACTION_NEXT: return "actionNext";
         case CODE_ACTION_PREVIOUS: return "actionPrevious";
         case CODE_LANGUAGE_SWITCH: return "languageSwitch";
@@ -343,9 +324,6 @@ public final class Constants {
     public static final int EVENT_BACKSPACE = 1;
     public static final int EVENT_REJECTION = 2;
     public static final int EVENT_REVERT = 3;
-
-    /** Number of characters before/after cursor or selected text. */
-    public static final int VOICE_INPUT_CONTEXT_SIZE = 3;
 
     private Constants() {
         // This utility class is not publicly instantiable.

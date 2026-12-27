@@ -2,8 +2,6 @@ default:
   image: "gitlab.futo.org:5050/keyboard/latinime/gradle:37-1"
 
 variables:
-  GIT_SUBMODULE_STRATEGY: recursive
-  GIT_SUBMODULE_FORCE_HTTPS: "true"
   GIT_STRATEGY: clone
   GIT_DEPTH: 0
 

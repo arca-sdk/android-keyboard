@@ -18,6 +18,7 @@ package org.futo.inputmethod.keyboard.internal
 import android.content.res.TypedArray
 import android.graphics.drawable.Drawable
 import org.futo.inputmethod.latin.uix.DynamicThemeProvider
+import org.futo.inputmethod.latin.uix.actions.ActionRegistry
 import org.futo.inputmethod.latin.uix.actions.AllActionsMap
 
 class KeyboardIconsSet {
@@ -80,12 +81,12 @@ class KeyboardIconsSet {
             NAME_NUMPAD,
             NAME_JAPANESE_KEY
         ).apply {
-            AllActionsMap.keys.forEachIndexed { i, it ->
+            AllActionsMap.keys.forEach { name ->
                 // by number (action_0)
-                add("action_${i}")
+                add("action_${ActionRegistry.actionStringIdToIdx(name)}")
 
                 // by key (action_copy)
-                add("action_${it}")
+                add("action_$name")
             }
         }.toSet()
 

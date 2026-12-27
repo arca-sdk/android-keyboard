@@ -44,13 +44,6 @@
     <!-- Must be fairly short -->
     <string name="action_emoji_search_for_emojis">Search</string>
 
-    <!-- For voice input action -->
-    <string name="action_voice_input_title">Voice Input</string>
-    <!-- Same as the one above but it uses the device's default system voice input instead of the built-in -->
-    <string name="action_system_voice_input_title">Voice Input (System)</string>
-    <string name="action_voice_input_no_model_for_language_x_installed">No voice input model installed for <xliff:g name="language" example="español">%s</xliff:g>, tap to check options?</string>
-    <string name="action_voice_input_open_settings_button_to_grant_microphone_permission">Please go to Permissions, and enable Microphone permission to use voice input</string>
-
     <!-- For clipboard manager action -->
     <string name="action_clipboard_manager_title">Clipboard Manager</string>
     <string name="action_clipboard_manager_unpin_item">Unpin item</string>
@@ -267,7 +260,6 @@
     <string name="payment_unpaid_version_indicator">Unpaid</string>
     <string name="payment_paid_version_indicator">Thank you for using the paid version of FUTO Keyboard!</string>
 
-
     <!-- Lack of automatic updates notice -->
     <string name="manual_update_notice_title">Updates Notice</string>
     <string name="manual_update_notice_paragraph_1">This app doesn\'t connect to the internet and it won\'t be able to check for automatic updates. You can check for updates manually though.</string>
@@ -276,7 +268,6 @@
     <string name="manual_update_notice_visit_site_button">Visit</string>
     <!-- can be translated as "understood", etc -->
     <string name="manual_update_notice_dismiss_notice_button">Dismiss</string>
-
 
     <!-- General settings strings -->
     <string name="settings_tip">Tip</string>
@@ -292,8 +283,7 @@
     <string name="settings_home_title">Home</string>
     <!-- When a setting exists but is hidden due to another option being disabled (or enabled), the search
          will display the option title with this subtitle. Tapping will visit the menu where the setting
-         lives, and usually the user can figure out what option to toggle to show the option. For example,
-         all voice input options are hidden if the "Use System Voice Input" toggle is on. -->
+         lives, and usually the user can figure out what option to toggle to show the option. -->
     <string name="settings_search_option_exists_but_disabled">Option is disabled as it depends on another option, tap to visit menu: %1$s</string>
     <string name="settings_search_menu_title">Search</string>
     <string name="settings_search_enter_your_search">Enter a search term…</string>
@@ -321,9 +311,6 @@
     <string name="language_settings_resource_imported_indicator">(Imported)</string>
     <string name="language_settings_resource_unsupported_indicator">(Unsupported)</string>
     <string name="language_settings_resource_builtin_dictionary_name">Built-in Dictionary</string>
-    <string name="language_settings_resource_voice_input_selected">Would you like to revert the voice input model to default, or replace it with another file?</string>
-    <string name="language_settings_resource_voice_input_selected_no_default_warning">No built-in voice input model exists for this language, so if you remove it, voice input will stop working for this language until you import a different model!</string>
-    <string name="language_settings_resource_voice_input_selected_unset">You have not configured a custom voice input model for this language. You can explore downloads online, or import one from a file.</string>
     <string name="language_settings_resource_transformer_selected">Would you like to revert the transformer model to default, or replace it with another file?</string>
     <string name="language_settings_resource_transformer_selected_no_default_warning">No built-in transformer model exists for this language, so if you remove it, transformer-based predictions will stop working for this language until you import a different model!</string>
     <string name="language_settings_resource_transformer_selected_unset">You have not configured a custom transformer model for this language. You can explore downloads online, or import one from a file.</string>
@@ -343,13 +330,11 @@
 
     <string name="language_settings_other_options">Other options</string>
     <string name="language_settings_import_resource_from_file">Import resource file</string>
-    <string name="language_settings_explore_voice_input_models_online">Explore voice input models</string>
     <string name="language_settings_explore_dictionaries_online">Explore dictionaries</string>
     <string name="language_settings_explore_transformers_online">Explore transformer models</string>
     <string name="language_settings_import_dictionary_or_model">Import dictionary or model</string>
 
     <!-- Reource importer -->
-    <string name="file_kind_voice_input_model">Voice Input Model</string>
     <string name="file_kind_transformer_model">Transformer Model</string>
     <string name="file_kind_dictionary">Dictionary</string>
     <string name="file_kind_invalid_file">Invalid file</string>
@@ -567,41 +552,6 @@
     <string name="swipe_settings_use_old_swipe_subtitle_short">The legacy algorithm is very inaccurate and not recommended.</string>
     <string name="swipe_settings_use_old_swipe_subtitle">The legacy algorithm is very inaccurate and not recommended. If you have to use this, please tell us why at keyboard@futo.org. This option will be removed in the future.</string>
 
-    <!-- Voice input settings menu -->
-    <string name="voice_input_settings_title">Voice Input</string>
-    <string name="voice_input_settings_builtin_disabled_notice">Built-in voice input is disabled!</string>
-
-    <string name="voice_input_settings_builtin_disabled_notice2">Using external engine: %s</string>
-    <string name="voice_input_settings_backend_system">External engine</string>
-    <string name="voice_input_settings_backend_system_internal">None (built-in)</string>
-    <string name="voice_input_settings_backend_system_external_warning">Note: the %s app will record your speech and may send it to online servers, it is not covered by our privacy policy.</string>
-    <string name="voice_input_settings_backend_system_confirm">Switch voice input engine to %s?</string>
-    <string name="voice_input_settings_backend_system_confirm_yes">Switch</string>
-    <string name="voice_input_settings_backend_system_confirm_no">Cancel</string>
-
-    <string name="voice_input_settings_disable_builtin_voice_input">Disable built-in voice input</string>
-    <string name="voice_input_settings_disable_builtin_voice_input_subtitle">Use voice input provided by external app</string>
-    <string name="voice_input_settings_indication_sounds">Indication sounds</string>
-    <string name="voice_input_settings_indication_sounds_subtitle">Play a short sound on start and cancel</string>
-    <string name="voice_input_settings_verbose_progress">Verbose progress</string>
-    <string name="voice_input_settings_verbose_progress_subtitle">Display additional information, such as mic being used</string>
-    <string name="voice_input_settings_use_personal_dict">Personal Dictionary for Voice</string>
-    <string name="voice_input_settings_use_personal_dict_subtitle">Whether or not to use the personal dictionary for voice input</string>
-    <string name="voice_input_settings_use_bluetooth_mic">Prefer Bluetooth Mic</string>
-    <string name="voice_input_settings_use_bluetooth_mic_subtitle">There may be extra delay to recording starting as Bluetooth SCO connection must be negotiated</string>
-    <string name="voice_input_settings_audio_focus">Audio Focus</string>
-    <string name="voice_input_settings_audio_focus_subtitle">Pause videos/music when voice input is activated</string>
-    <string name="voice_input_settings_suppress_symbols">Suppress symbols</string>
-    <string name="voice_input_settings_suppress_symbols_subtitle">Prevent voice input from outputting symbols</string>
-    <string name="voice_input_settings_long_form">Long-form voice input</string>
-    <string name="voice_input_settings_long_form_subtitle">If disabled, voice input will auto-stop after 30 seconds.</string>
-    <string name="voice_input_settings_autostop_vad">Auto-stop on silence</string>
-    <string name="voice_input_settings_autostop_vad_subtitle">Automatically stop when silence is detected. You may need to manually stop regardless if there\'s too much background noise.</string>
-    <string name="voice_input_settings_animate_bubble">Animations</string>
-    <string name="voice_input_settings_animate_bubble_subtitle">Display a bubble that reacts to speech</string>
-    <string name="voice_input_settings_change_models">Models</string>
-    <string name="voice_input_settings_change_models_subtitle">To change the models, visit Languages &amp; Models menu</string>
-
     <!-- Prediction menu -->
     <string name="prediction_settings_title">Text Prediction</string>
     <string name="prediction_settings_transformer">Transformer LM</string>
@@ -620,7 +570,6 @@
     <string name="prediction_settings_word_blacklist_edit_blacklisted_words_subtitle">Click here to view the list of blacklisted suggestions, add or remove entries</string>
     <string name="prediction_settings_word_blacklist_remove_word_from_blacklist">Remove word</string>
 
-
     <!-- Help & feedback menu -->
     <string name="help_menu_title">Help &amp; Feedback</string>
     <string name="help_menu_version_name">Version Name: %1$s</string>
@@ -628,7 +577,7 @@
     <string name="help_menu_version_tip">We want to hear from you! If you\'re reporting an issue, your version may be relevant: v%1$s</string>
     <string name="help_menu_website">FUTO Website</string>
     <string name="help_menu_website_subtitle">Learn more about us and our philosophy</string>
-    <string name="help_menu_website_tags">download, apps, voice input</string>
+    <string name="help_menu_website_tags">download, apps</string>
     <string name="help_menu_documentation">Documentation</string>
     <string name="help_menu_documentation_subtitle">Learn more about the keyboard\'s features and capabilities</string>
     <string name="help_menu_discord">Discord Server</string>
@@ -678,14 +627,12 @@
     <string name="chinese_setting_pinyin_scheme">Pinyin Scheme</string>
     <string name="chinese_setting_fuzzy_pinyin">Fuzzy Pinyin</string>
     <string name="chinese_setting_boshiamy_table">Boshiamy table</string>
-    <string name="chinese_setting_boshiamy_table_missing">Not imported. Tap to pick your own table file for IBus, such as boshiamy_t.db</string>
+    <string name="chinese_setting_boshiamy_table_builtin">Built-in Fcitx table. Tap to import your own IBus table.</string>
     <string name="chinese_setting_boshiamy_table_imported">%1$s, %2$d entries. Tap to replace it</string>
     <string name="chinese_setting_boshiamy_table_importing">Importing…</string>
-    <string name="chinese_setting_boshiamy_table_remove">Remove Boshiamy table</string>
+    <string name="chinese_setting_boshiamy_table_remove">Use built-in Boshiamy table</string>
     <string name="chinese_setting_boshiamy_table_invalid">That file isn\'t a Boshiamy table for IBus</string>
     <string name="chinese_setting_boshiamy_table_failed">Couldn\'t import the table</string>
-    <!-- Shown in place of the candidates when typing in Boshiamy without a table. Kept short, as it gets cut off -->
-    <string name="chinese_boshiamy_table_missing_notice">Import Boshiamy table</string>
 
     <!-- Specific to Japanese input method -->
     <string name="japanese_settings_title">Japanese Input Settings</string>

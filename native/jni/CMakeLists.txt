@@ -56,6 +56,14 @@ endif()
 # ------------------------------------------------------------------
 include(${CMAKE_CURRENT_SOURCE_DIR}/NativeFileList.cmake)
 
+# NDK r28's 32-bit x86 optimizer stalls at -O1 on these two translation units.
+if(ANDROID_ABI STREQUAL "x86" AND CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set_source_files_properties(
+        src/ggml/llama.cpp
+        src/suggest/core/dictionary/dictionary_itrie.cpp
+        PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
+
 # ------------------------------------------------------------------
 # Static library: libjni_latinime_common_static
 # ------------------------------------------------------------------

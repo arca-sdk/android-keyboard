@@ -244,7 +244,6 @@ public final class KeyboardSwitcher implements SwitchActions {
                 currentSettingsValues.mKeyPreviewDismissEndXScale,
                 currentSettingsValues.mKeyPreviewDismissEndYScale,
                 currentSettingsValues.mKeyPreviewDismissDuration);
-        keyboardView.updateShortcutKey(mRichImm.isShortcutImeReady());
         final boolean subtypeChanged = (oldKeyboard == null)
                 || !newKeyboard.mId.mLocale.equals(oldKeyboard.mId.mLocale)
                 || !newKeyboard.mId.mKeyboardLayoutSetName.equals(oldKeyboard.mId.mKeyboardLayoutSetName);

@@ -8,7 +8,7 @@ import org.futo.inputmethod.keyboard.internal.KeyboardIconsSet
 import org.futo.inputmethod.keyboard.internal.KeyboardLayoutKind
 import org.futo.inputmethod.keyboard.internal.KeyboardParams
 import org.futo.inputmethod.latin.common.Constants
-import org.futo.inputmethod.latin.uix.actions.AllActionKeys
+import org.futo.inputmethod.latin.uix.actions.ActionRegistry
 import org.futo.inputmethod.latin.utils.InputTypeUtils
 
 val FunctionalAttributes = KeyAttributes(
@@ -257,7 +257,9 @@ data class ActionKey(
         val attributes = attributes.getEffectiveAttributes(row, keyboard)
 
         val actionId = params.mId.mBottomActionKeyId
-        val actionName = AllActionKeys[actionId]
+        val action = ActionRegistry.actionForId(actionId)
+            ?: return fallbackKey?.computeData(params, row, keyboard, coordinate)
+        val actionName = ActionRegistry.actionToStringId(action)
 
         return ComputedKeyData(
             label                 = "",

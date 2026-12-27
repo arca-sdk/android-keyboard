@@ -1,0 +1,23 @@
+name: Yakut
+languages: sah
+minimumFunctionalKeyWidth: 0.0
+rows:
+  - letters:
+    - ё
+    - type: case
+      normal: нь
+      shifted: {type: base, spec: Нь, attributes: {shiftable: false}}
+      shiftLocked: НЬ
+    - type: case
+      normal: дь
+      shifted: {type: base, spec: Дь, attributes: {shiftable: false}}
+      shiftLocked: ДЬ
+    - ҥ
+    - ҕ
+    - ө
+    - һ
+    - ү
+    - ъ
+  - letters: й ц у к е н г ш щ з х
+  - letters: ф ы в а п р о л д ж э
+  - letters: я ч с м и т ь б ю

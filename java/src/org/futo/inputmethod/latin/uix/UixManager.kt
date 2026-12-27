@@ -391,15 +391,6 @@ class UixActionKeyboardManager(val uixManager: UixManager, val latinIME: LatinIM
         uixManager.toggleExpandAction(to)
     }
 
-    override fun triggerSystemVoiceInput() {
-        latinIME.latinIMELegacy.onCodeInput(
-            Constants.CODE_SHORTCUT,
-            Constants.SUGGESTION_STRIP_COORDINATE,
-            Constants.SUGGESTION_STRIP_COORDINATE,
-            false
-        )
-    }
-
     override fun getThemeProvider(): DynamicThemeProvider {
         return latinIME.getDrawableProvider()
     }
@@ -652,13 +643,8 @@ class UixManager(private val latinIME: LatinIME) {
 
     val isMainKeyboardHidden get() = mainKeyboardHidden.value
 
-    private fun onActionActivatedInternal(rawAction: Action, skipOverride: Boolean = false) {
+    private fun onActionActivatedInternal(action: Action) {
         resizers.hideResizer()
-
-        val action = if(skipOverride)
-            rawAction
-        else
-            ActionRegistry.getActionOverride(latinIME, rawAction)
 
         if (action.windowImpl != null) {
             enterActionWindowView(action)
@@ -669,13 +655,7 @@ class UixManager(private val latinIME: LatinIME) {
         }
     }
 
-    /// public function to skip action override for voice input
-    fun activateInternalVoiceIME() {
-        onActionActivatedInternal(org.futo.inputmethod.latin.uix.actions.VoiceInputAction, skipOverride = true)
-    }
-
-    private fun onActionAltActivatedInternal(rawAction: Action) {
-        val action = ActionRegistry.getActionOverride(latinIME, rawAction)
+    private fun onActionAltActivatedInternal(action: Action) {
         action.altPressImpl?.invoke(keyboardManagerForAction, persistentStates[action])
     }
 
@@ -1496,7 +1476,7 @@ class UixManager(private val latinIME: LatinIME) {
     }
 
     fun triggerActionInternalFromIme(id: Int, alt: Boolean) {
-        val action = AllActions.getOrNull(id) ?: throw IllegalArgumentException("No such action with ID $id")
+        val action = ActionRegistry.actionForId(id) ?: return
 
         if(alt) {
             onActionAltActivatedInternal(action)

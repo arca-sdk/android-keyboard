@@ -1,6 +1,6 @@
 # FUTO Keyboard
 
-> **Modified version:** this repository is a modified copy of [FUTO Keyboard](https://github.com/futo-org/android-keyboard), adding Zhuyin (Bopomofo) input for Chinese. See the commit history for all changes made relative to the original.
+> **Modified version:** this repository is a modified copy of [FUTO Keyboard](https://github.com/futo-org/android-keyboard), adding Zhuyin (Bopomofo) and Boshiamy input for Chinese, bundling offline Chinese resources and removing voice input. See the commit history for all changes made relative to the original.
 
 The goal is to make a good modern keyboard that stays offline and doesn't spy on you. This keyboard is a fork of [LatinIME, The Android Open-Source Keyboard](https://android.googlesource.com/platform/packages/inputmethods/LatinIME), with significant changes made to it.
 
@@ -28,18 +28,23 @@ Please do not submit AI-generated pull requests, as these tend to make the codeb
 
 ## Layouts
 
-If you want to contribute layouts, check out the [layouts repo](https://github.com/futo-org/futo-keyboard-layouts).
+This fork keeps its layouts in [java/assets/layouts](java/assets/layouts). The [layout specification](java/assets/layouts/LayoutSpec.md) describes the YAML format.
+
+## Chinese input
+
+Add a Chinese layout in **Languages & Models**. Pinyin, Double Pinyin, Stroke, Zhuyin
+and Boshiamy work offline. RIME compiles the dictionaries on first use. The default
+Boshiamy table comes from Fcitx. Existing personal imports take precedence.
+See [Chinese resource sources and licenses](java/assets/rime/README.md).
 
 ## Building
 
-When cloning the repository, you must perform a recursive clone to fetch all dependencies:
-```
-git clone --recursive https://github.com/arca-sdk/android-keyboard.git
-```
+A normal clone includes the layouts, translations, swipe models, themes and large resources.
+See [Bundled resources](BUNDLED_RESOURCES.md) for their origins. Gradle still resolves libraries from Maven.
 
-If you forgot to specify recursive clone, use this to fetch submodules:
-```
-git submodule update --init --recursive
+```sh
+git clone https://github.com/arca-sdk/android-keyboard.git
+cd android-keyboard
 ```
 
 You can then open the project in Android Studio and build it that way, or use gradle commands:

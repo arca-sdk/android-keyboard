@@ -6,13 +6,11 @@ import org.futo.inputmethod.engine.IMEInterface
 import org.futo.inputmethod.event.Event
 import org.futo.inputmethod.latin.InputConnectionInternalComposingWrapper
 import org.futo.inputmethod.latin.SupportsNonComposing
-import org.futo.inputmethod.latin.VoiceInputAlternativeIC
-import org.futo.inputmethod.latin.VoiceInputAlternativeICComposing
-import org.futo.inputmethod.latin.common.Constants
+import org.futo.inputmethod.latin.TextInputAlternativeIC
+import org.futo.inputmethod.latin.TextInputAlternativeICComposing
 import org.futo.inputmethod.latin.common.InputPointers
 import org.futo.inputmethod.latin.uix.ActionInputTransaction
 import org.futo.inputmethod.latin.uix.getSetting
-import org.futo.inputmethod.latin.uix.utils.TextContext
 import org.futo.inputmethod.v2keyboard.KeyboardLayoutSetV2
 
 class ActionInputTransactionIME(val helper: IMEHelper) : IMEInterface, ActionInputTransaction {
@@ -22,9 +20,9 @@ class ActionInputTransactionIME(val helper: IMEHelper) : IMEInterface, ActionInp
         inputClass == EditorInfo.TYPE_CLASS_TEXT
     }
 
-    val ic = if(helper.context.getSetting(VoiceInputAlternativeIC) && SupportsNonComposing && useComposingMode) {
+    val ic = if(helper.context.getSetting(TextInputAlternativeIC) && SupportsNonComposing && useComposingMode) {
         InputConnectionInternalComposingWrapper(
-            helper.context.getSetting(VoiceInputAlternativeICComposing),
+            helper.context.getSetting(TextInputAlternativeICComposing),
             true,
             helper.getCurrentInputConnection())
     } else {
@@ -70,11 +68,6 @@ class ActionInputTransactionIME(val helper: IMEHelper) : IMEInterface, ActionInp
     override fun clearUserHistoryDictionaries() {}
     override fun requestSuggestionRefresh() {}
     override fun onLayoutUpdated(layout: KeyboardLayoutSetV2) { }
-
-    override val textContext: TextContext = TextContext(
-        beforeCursor = ic?.getTextBeforeCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0),
-        afterCursor = ic?.getTextAfterCursor(Constants.VOICE_INPUT_CONTEXT_SIZE, 0)
-    )
 
     private var isFinished = false
     private var partialText = ""

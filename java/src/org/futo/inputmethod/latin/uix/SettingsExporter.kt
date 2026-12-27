@@ -236,7 +236,7 @@ object SettingsExporter {
 
         // Collect resources
         context.getExternalFilesDir(null)?.listFiles()?.filter { it.isFile }?.forEach { resourceFile ->
-            // if includeHeavyResources, then only include this if its not a .dict
+            if (isLegacyVoiceModel(resourceFile.name)) return@forEach
             if (resourceFile.extension == "dict" || includeHeavyResources) {
                 zipOut.putNextEntry(ZipEntry("ext/${resourceFile.name}"))
                 resourceFile.inputStream().use { it.copyTo(zipOut) }
@@ -306,6 +306,10 @@ object SettingsExporter {
     }
 
     private fun String.splitSlash(): String = split("/", limit = 2)[1]
+
+    // Imported personal dictionaries can also start with this prefix, but end in .txt.
+    private fun isLegacyVoiceModel(name: String) =
+        name.startsWith("voiceinput_") && name.endsWith(".bin")
 
     suspend fun loadSettings(
         context: Context,
@@ -378,8 +382,9 @@ object SettingsExporter {
                 }
 
                 entry.name.startsWith("ext/") -> {
-                    File(extFilesDir, entry.name.splitSlash()).outputStream().use {
-                        zipIn.copyTo(it)
+                    val name = entry.name.splitSlash()
+                    if (!isLegacyVoiceModel(name)) {
+                        File(extFilesDir, name).outputStream().use { zipIn.copyTo(it) }
                     }
                 }
 
