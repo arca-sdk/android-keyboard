@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import icu.astronot233.rime.DeployStage
 import icu.astronot233.rime.Rime
@@ -22,12 +23,11 @@ import icu.astronot233.rime.X11Keys.XK_BackSpace
 import icu.astronot233.rime.X11Keys.XK_Linefeed
 import icu.astronot233.rime.X11Keys.XK_Return
 import icu.astronot233.rime.X11Keys.XK_Tab
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -40,6 +40,8 @@ import org.futo.inputmethod.engine.GlobalIMEMessage
 import org.futo.inputmethod.engine.IMEHelper
 import org.futo.inputmethod.engine.IMEInterface
 import org.futo.inputmethod.engine.IMEMessage
+import org.futo.inputmethod.engine.general.ChineseRimeSetup.Configuration
+import org.futo.inputmethod.engine.general.ChineseRimeSetup.Layout
 import org.futo.inputmethod.event.Event
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.Subtypes.switchToNextLanguage
@@ -50,14 +52,10 @@ import org.futo.inputmethod.latin.common.Constants
 import org.futo.inputmethod.latin.common.InputPointers
 import org.futo.inputmethod.latin.settings.Settings
 import org.futo.inputmethod.latin.suggestions.SuggestionStripViewAccessor
-import org.futo.inputmethod.latin.uix.FileKind
 import org.futo.inputmethod.latin.uix.FloatingPreEdit
 import org.futo.inputmethod.latin.uix.PreEditListener
 import org.futo.inputmethod.latin.uix.SettingsKey
-import org.futo.inputmethod.latin.uix.actions.throwIfDebug
-import org.futo.inputmethod.latin.uix.getSetting
 import org.futo.inputmethod.latin.uix.isDirectBootUnlocked
-import org.futo.inputmethod.latin.uix.preferenceKeyFor
 import org.futo.inputmethod.latin.uix.settings.CollapsibleSection
 import org.futo.inputmethod.latin.uix.settings.DropDownPickerSettingItem
 import org.futo.inputmethod.latin.uix.settings.SettingToggleRaw
@@ -68,7 +66,6 @@ import org.futo.inputmethod.latin.utils.toEnumOrNull
 import org.futo.inputmethod.v2keyboard.KeyboardLayoutSetV2
 import java.io.File
 import java.io.IOException
-import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
@@ -173,7 +170,7 @@ object ChineseIMESettings {
 
                 val availableEntries = remember {
                     // The bundled pack includes every scheme, even before first use.
-                    if (ChineseIME.importedDictionary(context)?.isFile != true) return@remember PinyinScheme.entries
+                    if (ChineseRimeSetup.importedDictionary(context)?.isFile != true) return@remember PinyinScheme.entries
                     val sharedDir = ChineseIME.getShared(context)
                     val files = (sharedDir.listFiles() ?: emptyArray()).map { it.name.split('.').first() }.toSet()
                     PinyinScheme.entries.filter {
@@ -281,7 +278,9 @@ private object GlyphCoverage {
 
 class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAccessor, PreEditListener {
 
-    private val rime: Rime
+    private lateinit var rime: Rime
+    @Volatile private var started = false
+    private var inputActive = false
     private val connect get() = helper.getCurrentInputConnection()
     private val coroScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val expandableUiCfg = ExpandableSuggestionBarConfiguration(true, false)
@@ -290,7 +289,8 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private val rawInput = InputKeeper()
     private val rimeLoading = mutableStateOf(false)
 
-    override fun getLoadingState(): MutableState<Boolean>? = rimeLoading
+    override fun getLoadingState(): MutableState<Boolean> =
+        if(backgroundDeployment.value) backgroundDeployment else rimeLoading
 
     private val isZhuyin get() = layoutHint == "zhuyin"
     private val isBoshiamy get() = layoutHint == "boshiamy"
@@ -333,6 +333,66 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         @JvmStatic
         fun getUser(context: Context) = File(getRimeDir(context), "user")
 
+        private val cleanup = RimeCleanup()
+        private val backgroundDeployment = mutableStateOf(false)
+        private var runningIme: ChineseIME? = null
+
+        // The backup replaces RIME's entire directory. Let native maintenance finish
+        // and close any open databases before the first file is removed. Capture the
+        // owner now, since the service can unbind while waiting for the queue.
+        internal suspend fun <T> restoreSettings(save: suspend () -> T): T {
+            val ime = runningIme
+            return cleanup.prepare {
+                if(ime != null && ime.started) {
+                    ime.updateConfig() // Hold new keys until the restored session opens.
+                    ime.keyLock.withLock {
+                        ime.started = false
+                        ime.deployedConfigurations.clear()
+                        ime.prevConfiguration = null
+                        ime.rime.clearComposition()
+                        withContext(Dispatchers.IO) { ime.rime.shutdown() }
+                    }
+                }
+                withContext(Dispatchers.IO) { save() }
+            }
+        }
+
+        // On Main, either hand off to the keyboard or reserve RIME before yielding.
+        // A service created during this job waits in updateConfig until shutdown.
+        internal suspend fun prepareLayouts(
+            context: Context, preferences: Preferences, layouts: List<Layout>, source: ChinesePreparation.Source
+        ) {
+            while(true) {
+                val ime = runningIme ?: break
+                if(source == ChinesePreparation.Source.Background) {
+                    ime.preload(layouts)
+                    return
+                }
+                val request = ImportRequest(preferences, layouts, source)
+                ime.pendingImport = request
+                ime.updateConfig()
+                // If Android unbound the service, finish after its native shutdown.
+                if(request.finished.await()) return
+            }
+            cleanup.prepare {
+                val setup = withContext(Dispatchers.IO) {
+                    check(!pendingClear(context).exists()) { "Chinese history clear pending" }
+                    ChineseRimeSetup.forBackground(context, preferences)
+                }
+                val batch = setup.prepareBatch(layouts, importingDictionary = source == ChinesePreparation.Source.Dictionary)
+                if(!batch.deploy) return@prepare
+
+                // Cache validation can overlap the first input view. Only an actual
+                // native build needs to show progress on a newly attached keyboard.
+                backgroundDeployment.value = true
+                try {
+                    withContext(Dispatchers.IO) { setup.deployOffline(batch) }
+                } finally {
+                    backgroundDeployment.value = false
+                }
+            }
+        }
+
         // Keep the request outside both the directory being deleted and keyboard backups.
         private fun pendingClear(context: Context) = File(context.noBackupFilesDir, "clear-rime-history")
 
@@ -359,33 +419,33 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 runningIme.clearUserHistoryDictionaries()
             } else {
                 // Before RIME starts we can finish the deletion without starting a deployment.
-                val dir = context.getExternalFilesDir("rime") ?: return
-                deleteHistory(context, File(dir, "user"))
+                val app = context.applicationContext
+                cleanup.enqueue {
+                    val dir = app.getExternalFilesDir("rime") ?: return@enqueue
+                    deleteHistory(app, File(dir, "user"))
+                }
             }
-        }
-
-        internal fun importedDictionary(context: Context): File? {
-            val path = context.getSetting(FileKind.Dictionary.preferenceKeyFor("zh"), "")
-            return path.takeIf { it.isNotEmpty() }?.let { File(context.getExternalFilesDir(null), it) }
         }
     }
 
-    init {
-        val shared = getShared(helper.context)
-        val user = getUser(helper.context)
+    private fun setup() = ChineseRimeSetup.forInput(helper.context, Settings.getInstance().current)
 
-        if(!shared.exists() || !user.exists()) {
-            shared.mkdirs()
-            user.mkdirs()
+    private suspend fun startRime(
+        setup: ChineseRimeSetup, deployment: Collection<ChineseGeneratedSchemas> = emptyList()
+    ): Boolean {
+        val first = !::rime.isInitialized
+        val accepted = withContext(Dispatchers.IO) {
+            val (session, success) = setup.start(deployment, if(first) null else rime)
+            rime = session
+            started = true
+            success
         }
-
-        // A process stop during the rebuild after a clear can leave an empty compiled table.
-        // RIME aborts when mapping a zero-length file, but can rebuild a missing one.
-        File(user, "build").listFiles()?.forEach { file ->
-            if(file.extension == "bin" && file.isFile && file.length() == 0L) file.delete()
+        if(first) {
+            subscribeToRimeMessage()
+            subscribeToRimePreedit()
+            subscribeToRimeCandidates()
         }
-
-        rime = Rime(shared.path, user.path, helper.context.packageName)
+        return accepted
     }
 
     private fun handlePassByMessage(x11Code: Int, mask: Int) {
@@ -445,6 +505,9 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }}.launchIn(coroScope)
 
     private fun subscribeToRimePreedit() = rime.preeditFlow.onEach { ped ->
+        // Both state flows emit an initial empty value. A preload must not clear the
+        // active keyboard's composing text or suggestions.
+        if(!inputActive) return@onEach
         val notEditing = editingState == EditingState.NotEditing
         if(ped.isEmpty() && notEditing) { rawInput.clear() }
 
@@ -557,6 +620,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }
 
     private fun subscribeToRimeCandidates() = rime.candidatesFlow.onEach { cdd ->
+        if(!inputActive) return@onEach
         waitingToSelect?.let { sel ->
             if(cdd.getOrNull(sel.second)?.text == sel.first) {
                 if(rime.selectCandidate(sel.second)) {
@@ -608,21 +672,14 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     }.launchIn(coroScope)
 
     override fun onCreate() {
-        // Storage might have been unavailable when the service tried to finish a clear.
-        userDataClearPending = helper.context.isDirectBootUnlocked && pendingClear(helper.context).exists()
-        if (!rime.startup(false))
-            Log.e(TAG, "Error occurred!")
-        subscribeToRimeMessage()
-        subscribeToRimePreedit()
-        subscribeToRimeCandidates()
-
+        runningIme = this
         ChineseBoshiamy.tableRevision.onEach {
             // Use the normal, serialized deployment path. Restarting RIME here can interrupt
             // an in-flight deployment, and other layouts don't need to reload this table.
             if(isBoshiamy) updateConfig()
         }.launchIn(coroScope)
 
-        helper.lifecycleScope.launch {
+        coroScope.launch {
             GlobalIMEMessage.collect { message ->
                 when(message) {
                     IMEMessage.ReloadResources -> {
@@ -638,93 +695,30 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         blacklist.init()
     }
     override fun onDestroy() {
-        helper.lifecycleScope.cancel()
-        coroScope.cancel()
-        rime.shutdown()
+        if(runningIme === this) runningIme = null
+        inputActive = false
+        keysWhileLoading.clear()
+        val interrupted = pendingImport
+        pendingImport = null
+        cleanup.shutdown(coroScope) {
+            if(started) rime.shutdown()
+        }
+        interrupted?.finished?.complete(false)
     }
 
     override fun onStartInput() {
+        inputActive = true
         updateConfig()
     }
 
-    private fun isSimplifiedChinese(locale: Locale): Boolean {
-        if (locale.language != "zh") return false
-        val setting = helper.context.getSetting(ChineseIMESettings.SimplificationSetting).toEnumOrNull<ChineseIMESettings.ChineseSimplificationMode>()
-        return when(setting) {
-            ChineseIMESettings.ChineseSimplificationMode.Simplified -> true
-            ChineseIMESettings.ChineseSimplificationMode.Traditional -> false
-            else -> {
-                locale.script.takeIf { it.isNotEmpty() }?.let {
-                    return it.equals("Hans", ignoreCase = true)
-                }
-
-                return when (locale.country.uppercase()) {
-                    "TW", "HK", "MO" -> false
-                    // Zhuyin and Boshiamy are used in Taiwan, so default to traditional when
-                    // unspecified
-                    "" -> !isZhuyin && !isBoshiamy
-                    else -> true
-                }
-            }
-        }
-    }
-
-
-
-    private data class Configuration(
-        val schema: String,
-        val learning: Boolean,
-        val simplification: Boolean,
-        val autocorrect: Boolean,
-        val fuzzyMode: Set<ChineseIMESettings.FuzzyPinyinModes>,
-        val boshiamyTableRevision: Long?
-    )
     private var prevConfiguration: Configuration? = null
     // Deployment builds every listed schema. Selecting another one doesn't undo that work.
     private val deployedConfigurations = mutableMapOf<String, Configuration>()
     private var reloadPending = false
 
-    private fun prepareSchema(cfg: Configuration): ChineseGeneratedSchemas {
-        val files = ChineseGeneratedSchemas(getUser(helper.context), cfg.schema)
-        val schema = cfg.schema
-        val isZhuyinSchema = schema == ChineseZhuyin.SchemaId
-        when(schema) {
-            ChineseZhuyin.SchemaId -> ChineseZhuyin.addSchemaFiles(helper.context, files)
-            ChineseBoshiamy.SchemaId -> ChineseBoshiamy.addSchemaFiles(helper.context, files)
-        }
-
-        val content = buildString {
-            appendLine("patch:")
-
-            appendLine("    translator/enable_correction: ${cfg.autocorrect}")
-            appendLine("    translator/enable_user_dict: ${cfg.learning}")
-
-            appendLine("    switches/+:")
-            appendLine("        - name: futo_zh_simp")
-            appendLine("          reset: ${if(cfg.simplification) 1 else 0}")
-            appendLine("          states: [ 漢字, 汉字 ]")
-            if(isZhuyinSchema) {
-                appendLine("        - name: futo_zh_tw")
-                appendLine("          reset: ${if(cfg.simplification) 0 else 1}")
-            }
-            appendLine("    simplifier/option_name: futo_zh_simp")
-
-            // Fuzzy pinyin only added to pinyin layouts
-            if(schema.startsWith("luna_pinyin")) {
-                appendLine("    speller/algebra/+:")
-                cfg.fuzzyMode.forEach {
-                    it.schemePatch.forEach {
-                        appendLine("        - $it")
-                    }
-                }
-            }
-        }
-
-        files.addCustomization(content)
-        return files
-    }
-
-    private suspend fun selectSchema(config: Configuration, clearHistory: Boolean, reload: Boolean): Boolean {
+    private suspend fun selectSchema(
+        setup: ChineseRimeSetup, config: Configuration, clearHistory: Boolean, reload: Boolean
+    ): Boolean {
         val schema = config.schema
         val deployment = if(clearHistory) {
             clearUserData(config)
@@ -734,29 +728,104 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             if(deployed == config && rime.selectSchema(schema)) return true
 
             val (files, reusable) = withContext(Dispatchers.IO) {
-                val prepared = prepareSchema(config)
+                val prepared = setup.prepareSchema(config)
                 prepared to (!reload && deployed == null && prepared.hasCurrentBuild())
             }
-            if(reusable && rime.selectSchema(schema)) return true
-
-            rimeLoading.value = true
-            deployedConfigurations.remove(schema)
-            files.beginDeployment()
-            rime.deploy()
+            if(!started && !reusable) {
+                // On an immediate first open, give RIME the final list before startup.
+                // Otherwise it can begin compiling the pack's defaults first.
+                rimeLoading.value = true
+                if(!startRime(setup, listOf(files))) return false
+            } else {
+                if(!started) startRime(setup)
+                if(reusable && rime.awaitSchema(schema, cached = true)) return true
+                rimeLoading.value = true
+                deployedConfigurations.remove(schema)
+                withContext(Dispatchers.IO) { files.beginDeployment() }
+                if(!rime.deploy()) return false
+            }
             files
         }
 
-        // Startup and deployment return before RIME accepts input. Retry quickly for a
-        // short deployment, then back off while a first dictionary build is running.
-        val deadline = SystemClock.uptimeMillis() + 180_000L
-        var interval = 16L
-        while(!rime.selectSchema(schema)) {
-            if(SystemClock.uptimeMillis() >= deadline) return false
-            delay(interval)
-            interval = min(interval * 2, 300L)
-        }
+        if(!rime.awaitSchema(schema)) return false
         deployment?.recordDeployment()
         return true
+    }
+
+    private class ImportRequest(
+        val preferences: Preferences, val layouts: List<Layout>, val source: ChinesePreparation.Source
+    ) {
+        val finished = CompletableDeferred<Boolean>()
+        var prepared = false
+    }
+
+    private var pendingImport: ImportRequest? = null
+    private var pendingPreload: List<Layout> = emptyList()
+
+    internal fun preload(layouts: List<Layout>) {
+        // A visible Chinese keyboard already configures its own schema. Never interrupt
+        // a composition or change the schema underneath an active editor.
+        if(inputActive && layoutHint != null) return
+        pendingPreload = layouts
+        updateConfig()
+    }
+
+    private suspend fun preloadSchemas(
+        layouts: List<Layout>, setup: ChineseRimeSetup = setup(),
+        source: ChinesePreparation.Source = ChinesePreparation.Source.Background
+    ) {
+        // A backup can contain a different, fully compiled table under the same
+        // schema name. The running native session still maps the previous files.
+        val reload = started && (source == ChinesePreparation.Source.Restore || reloadPending)
+        reloadPending = false
+        val batch = setup.prepareBatch(layouts, reload, importingDictionary = source == ChinesePreparation.Source.Dictionary)
+        check(!userDataClearPending && !reloadPending) { "Chinese resources changed during preparation" }
+
+        // A switch during preparation joins this update and rechecks the actual layout
+        // and settings before sending keys. Start only once for the entire batch.
+        if(batch.deploy) rimeLoading.value = true
+        if(!started) {
+            check(startRime(setup, if(batch.deploy) batch.files.values else emptyList())) {
+                "RIME refused the initial deployment"
+            }
+        } else if(batch.deploy) {
+            deployedConfigurations.clear()
+            prevConfiguration = null
+            withContext(Dispatchers.IO) { batch.files.values.forEach { it.beginDeployment() } }
+            check(rime.deploy()) { "RIME refused the replacement deployment" }
+        } else if(batch.files.keys.all { deployedConfigurations[it.schema] == it }) {
+            return // An earlier update already selected this build.
+        }
+        check(batch.select(rime::awaitSchema)) { "Could not verify compiled Chinese dictionaries" }
+        batch.files.keys.forEach { deployedConfigurations[it.schema] = it }
+        applyOptions(batch.files.keys.last())
+    }
+
+    private suspend fun prepareImport(request: ImportRequest) {
+        try {
+            check(!editingState.active) { "Chinese preedit is being edited" }
+            pendingPreload = emptyList()
+            val settings = Settings.getInstance().current
+            val setup = ChineseRimeSetup.forInput(helper.context, settings, request.preferences)
+            // Select the active schema last. A different layout or a switch during
+            // deployment is restored by the normal update before held keys are sent.
+            val layouts = request.layouts.sortedByDescending { it.hint == layoutHint }
+            keyLock.withLock { preloadSchemas(layouts, setup, request.source) }
+            check(!userDataClearPending && !reloadPending) { "Chinese resources changed during import" }
+            request.prepared = true
+            if(inputActive && layoutHint != null) configUpdatePending = true
+        } catch(e: Exception) {
+            coroScope.coroutineContext.ensureActive()
+            pendingImport = null
+            reloadPending = true
+            request.finished.completeExceptionally(e)
+        }
+    }
+
+    private suspend fun applyOptions(config: Configuration) {
+        rime.setOption("simplification", config.simplification)
+        rime.setOption("traditional", !config.simplification)
+        prevConfiguration = config
     }
 
     // Configuration requests and key events are serialized on Main. Hold keys from the
@@ -802,16 +871,44 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
             return
         }
         configuring = true
-        coroScope.launch {
+        cleanup.launch(coroScope) {
             // onStartInput and onLayoutUpdated can both request this update in the same turn.
             configUpdatePending = false
             var timedOut: Configuration? = null
             try {
-                // Checked within try, so that a loading state from a previous update still ends
+                if(!started) {
+                    // Storage might have been unavailable when the service tried to finish a clear.
+                    if(helper.context.isDirectBootUnlocked && pendingClear(helper.context).exists()) {
+                        userDataClearPending = true
+                    }
+                }
                 val clearHistory = userDataClearPending
+                pendingImport?.let { request ->
+                    if(clearHistory) {
+                        pendingImport = null
+                        request.finished.completeExceptionally(IllegalStateException("Chinese history clear pending"))
+                    } else if(!request.prepared) {
+                        prepareImport(request)
+                        return@launch
+                    }
+                }
                 if(editingState.active && !clearHistory) return@launch
-
+                val preload = pendingPreload
+                pendingPreload = emptyList()
+                if(!clearHistory && (!inputActive || layoutHint == null ||
+                        Settings.getInstance().current.mLocale.language != "zh")) {
+                    if(preload.isEmpty()) return@launch
+                    try {
+                        preloadSchemas(preload)
+                    } catch(e: Exception) {
+                        ensureActive()
+                        Log.w(TAG, "Could not preload Chinese input, will retry on use", e)
+                        reloadPending = true
+                    }
+                    return@launch
+                }
                 if(clearHistory) {
+                    if(!started) startRime(setup())
                     // Hold new keys and finish any input already sent to RIME before shutdown.
                     // A Boshiamy space, for example, can take several calls under keyLock.
                     rimeLoading.value = true
@@ -824,79 +921,12 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     }
                 }
 
-                val settings = Settings.getInstance().current
-                val locale = settings.mLocale
+                val locale = Settings.getInstance().current.mLocale
                 if(locale.language != "zh") return@launch
 
-                val simplified = isSimplifiedChinese(locale)
-
-                val pinyinScheme = helper.context.getSetting(ChineseIMESettings.PinyinSchemeSetting)
-                    .toEnumOrNull<ChineseIMESettings.PinyinScheme>()
-                    ?: ChineseIMESettings.PinyinScheme.FullPinyin
-                val schema = when (layoutHint) {
-                    "qwerty" -> {
-                        when {
-                            pinyinScheme == ChineseIMESettings.PinyinScheme.FullPinyin -> when {
-                                simplified -> "luna_pinyin_simp"
-                                else -> "luna_pinyin"
-                            }
-
-                            else -> pinyinScheme.rimeId
-                        }
-                    }
-
-                    "stroke" -> {
-                        "stroke"
-                    }
-
-                    "zhuyin" -> {
-                        ChineseZhuyin.SchemaId
-                    }
-
-                    "boshiamy" -> {
-                        ChineseBoshiamy.SchemaId
-                    }
-
-                    null -> {
-                        return@launch
-                    }
-
-                    else -> {
-                        throwIfDebug(IllegalStateException("Invalid layout hint '${layoutHint}'"))
-                        "luna_pinyin"
-                    }
-                }
-
-                val fuzzy = if(schema.startsWith("luna_pinyin")) {
-                    ChineseIMESettings.FuzzyPinyinModes.fromCommaString(
-                        helper.context.getSetting(ChineseIMESettings.FuzzyPinyinSetting)
-                    )
-                } else emptySet()
-
-                // Compare the effective settings. Zhuyin doesn't use QWERTY correction and
-                // Boshiamy always keeps the order of the imported table.
-                val config = Configuration(
-                    schema = schema,
-                    learning = !isBoshiamy && settings.isPersonalizationEnabled,
-                    simplification = simplified,
-                    autocorrect = !isZhuyin && (settings.mAutoCorrectionEnabledPerUserSettings
-                            || settings.isSuggestionsEnabledPerUserSettings),
-                    fuzzyMode = fuzzy,
-                    boshiamyTableRevision = if(isBoshiamy) ChineseBoshiamy.tableRevision.value else null
-                )
-                val reload = withContext(Dispatchers.IO) {
-                    val context = helper.context
-                    val shared = getShared(context)
-                    val imported = importedDictionary(context)
-                    val openBundle = { context.assets.open(ChineseDictionary.Asset) }
-                    try {
-                        ChineseDictionary.install(shared, imported, openBundle)
-                    } catch (e: IOException) {
-                        if (imported == null) throw e
-                        Log.w(TAG, "Could not load imported dictionary, using bundled data", e)
-                        ChineseDictionary.install(shared, null, openBundle)
-                    }
-                } || reloadPending
+                val setup = setup()
+                val config = setup.configuration(Layout(locale, layoutHint ?: return@launch))
+                val reload = setup.installDictionary() || reloadPending
                 // Closing the editor and restoring the input connection can request the same
                 // update twice. A history clear still needs to run after a timed-out deployment.
                 if(!clearHistory && config == previousTimeout && selectSchemaTimedOut) return@launch
@@ -907,21 +937,15 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     if(reload) deployedConfigurations.clear()
                     prevConfiguration = null
 
-                    val result = selectSchema(config, clearHistory, reload)
+                    val result = selectSchema(setup, config, clearHistory, reload)
                     if(!result) {
-                        Log.e(TAG, "Failed to select schema 3 minutes after deployment!")
+                        Log.e(TAG, "Failed to deploy or select Chinese schema")
                         selectSchemaTimedOut = true
                         timedOut = config
                         reloadPending = true
-                    }
-
-                    rime.setOption("simplification", simplified)
-                    rime.setOption("traditional", !simplified)
-
-                    // Only remember the configuration once applied, so that a failure is retried
-                    if(result) {
-                        deployedConfigurations[schema] = config
-                        prevConfiguration = config
+                    } else {
+                        applyOptions(config)
+                        deployedConfigurations[config.schema] = config
                     }
                 }
 
@@ -939,25 +963,46 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                     val keys = keysWhileLoading.toList()
                     keysWhileLoading.clear()
                     keys.forEach { onEvent(it) }
+
+                    // Do not close the importer while an active editor is still
+                    // restoring its schema or while a newer configuration is pending.
+                    pendingImport?.let { request ->
+                        pendingImport = null
+                        if(request.prepared && !reloadPending && !userDataClearPending) {
+                            request.finished.complete(true)
+                        } else {
+                            request.finished.completeExceptionally(IllegalStateException("Chinese input is not ready"))
+                        }
+                    }
                 }
             }
         }
     }
 
     override fun onLayoutUpdated(layout: KeyboardLayoutSetV2) {
-        layoutHint = layout.mainLayout.imeHint
+        val active = helper.isImeActive(this)
+        layoutHint = if(active) layout.mainLayout.imeHint else null
         if(!isBoshiamy) boshiamyEdit = null
-        if(helper.isImeActive(this)) updateConfig()
+        if(active) updateConfig()
     }
 
     override fun onFinishInput() {
+        val wasActive = inputActive
+        inputActive = false
         boshiamyEdit = null
         keysWhileLoading.clear()
         if(editingState.active) return
+        // Inactive collectors ignore RIME's empty updates. Clear our UI now,
+        // while the next keyboard hasn't taken over the suggestion strip yet.
+        if(wasActive) {
+            helper.setPreedit(null)
+            helper.updateUiInputState(true)
+            setNeutralSuggestionStrip()
+        }
+        waitingToSelect = null
+        rawInput.clear()
         coroScope.launch {
-            waitingToSelect = null
-            rawInput.clear()
-            rime.clearComposition()
+            if(started) rime.clearComposition()
         }
     }
 
@@ -967,7 +1012,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
     private fun interruptInput(text: CharSequence? = null) {
         coroScope.launch {
             rawInput.clear()
-            rime.clearComposition()
+            if(started) rime.clearComposition()
         }
         connect?.finishComposingText()
         if (text != null) {
@@ -1038,7 +1083,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
             // Other input (e.g. an emoji or a cursor key) acts immediately rather than through
             // RIME, so it can't be ordered after held keys. Only handle it if none are held
-            if(keysWhileLoading.isNotEmpty()) return
+            if(!started || keysWhileLoading.isNotEmpty()) return
         }
 
         // An emoji or cursor key can still reach here during loading. Resolve the saved
@@ -1193,7 +1238,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
         }
         boshiamyEdit = null
         coroScope.launch {
-            val preedit = rime.getPreedit()
+            val preedit = if(started) rime.getPreedit() else ""
             var reserved: String
             when {
                 preedit.endsWith(selection) -> {
@@ -1211,7 +1256,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
                 }
             }
             rawInput.clear()
-            rime.clearComposition()
+            if(started) rime.clearComposition()
             val info = arrayListOf(SuggestedWordInfo(
                 reserved,
                 "",
@@ -1276,7 +1321,7 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 
             // Even startup(false) can start building an empty directory immediately. RIME
             // must see the schema list, dictionary and settings on its first read.
-            return config?.let { prepareSchema(it).apply { beginDeployment() } }
+            return config?.let { setup().prepareSchema(it).apply { beginDeployment() } }
         } finally {
             // startup(true) starts the same full build as deploy(), without a second restart.
             rime.startup(config != null)
@@ -1297,5 +1342,5 @@ class ChineseIME(val helper: IMEHelper) : IMEInterface, SuggestionStripViewAcces
 // Non-behavior methods }}
 
     val debugInfo: String
-        get() = "configuration=${prevConfiguration}\nlayoutHint=${layoutHint}\nlocale=${Settings.getInstance().current.mLocale}\nisSimplified=${isSimplifiedChinese(Settings.getInstance().current.mLocale)}\nrawInput=${rawInput.text}"
+        get() = "configuration=${prevConfiguration}\nlayoutHint=${layoutHint}\nlocale=${Settings.getInstance().current.mLocale}\nisSimplified=${setup().isSimplifiedChinese(Settings.getInstance().current.mLocale, layoutHint)}\nrawInput=${rawInput.text}"
 }

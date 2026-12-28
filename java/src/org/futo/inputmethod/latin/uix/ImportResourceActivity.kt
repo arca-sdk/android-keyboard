@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.view.inputmethod.InputMethodSubtype
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -33,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -40,11 +43,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.futo.inputmethod.engine.GlobalIMEMessage
 import org.futo.inputmethod.engine.IMEMessage
+import org.futo.inputmethod.engine.general.ChineseDictionary
+import org.futo.inputmethod.engine.general.ChinesePreparation
+import org.futo.inputmethod.engine.general.ChineseRimeSetup
 import org.futo.inputmethod.latin.Dictionary
 import org.futo.inputmethod.latin.R
 import org.futo.inputmethod.latin.ReadOnlyBinaryDictionary
@@ -89,11 +97,13 @@ data class InputLanguage(
     val inputMethodSubtype: InputMethodSubtype
 )
 
-fun getActiveLanguages(context: Context): List<InputLanguage> {
+@Composable
+private fun getActiveLanguages(context: Context): List<InputLanguage> {
     SubtypeLocaleUtils.init(context)
-    return context.getSettingBlocking(SubtypesSetting)
-        .let { Subtypes.layoutsMappedByLanguage(it) }
-        .map {
+    // Opening a dictionary from the file manager can start a process without an IME.
+    val enabled = remember(context) { context.getSettingFlow(SubtypesSetting).flowOn(Dispatchers.IO) }
+        .collectAsState(initial = context.getSetting(SubtypesSetting)).value
+    return Subtypes.layoutsMappedByLanguage(enabled).map {
         InputLanguage(
             it.value.first().locale,
             Subtypes.getName(it.value.first()),
@@ -204,7 +214,8 @@ fun ImportScreen(fileKind: FileKindAndInfo, onApply: (FileKindAndInfo, InputMeth
                     modifier = Modifier.padding(16.dp, 8.dp)
                 )
 
-                val languages = getActiveLanguages(context).let {
+                val enabled = getActiveLanguages(context)
+                val languages = enabled.let {
                     if(fileKind.locale != null) {
                         it.filter { it.tag.lowercase() == fileKind.locale.lowercase() || it.tag.split("_")[0].lowercase() == fileKind.locale.split("_")[0].lowercase() }.let {
                             if(it.isEmpty()) {
@@ -213,7 +224,7 @@ fun ImportScreen(fileKind: FileKindAndInfo, onApply: (FileKindAndInfo, InputMeth
                                         R.string.resource_importer_warning_language_missing,
                                         fileKind.locale
                                     ))
-                                getActiveLanguages(context)
+                                enabled
                             } else {
                                 it
                             }
@@ -623,6 +634,7 @@ class ImportResourceActivity : ComponentActivity() {
     private val themeOption: MutableState<ThemeOption?> = mutableStateOf(null)
     private val itemBeingImported: MutableState<ItemBeingImported?> = mutableStateOf(null)
     private var uri: Uri? = null
+    private val preparingChinese = mutableStateOf(false)
 
     private fun normalizeFilename(name: String) = name.replace("/", "_").replace(":", "_").replace(" ", "_")
 
@@ -689,10 +701,15 @@ class ImportResourceActivity : ComponentActivity() {
 
         if(item == null) return
 
-        var locale = fileKind.forceLocale ?: inputMethodSubtype.locale
+        val locale = fileKind.forceLocale ?: inputMethodSubtype.locale
 
         val sanitizedLocaleForFilename = locale.replace("#", "H")
         val outputFileName = "${fileKind.kind.name.lowercase()}_$sanitizedLocaleForFilename${fileKind.kind.extension()}"
+
+        if(fileKind.kind == FileKind.Dictionary && locale == "zh") {
+            importChineseDictionary(outputFileName, fileKind.name)
+            return
+        }
 
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
@@ -746,6 +763,41 @@ class ImportResourceActivity : ComponentActivity() {
         }
     }
 
+    private fun importChineseDictionary(filename: String, name: String?) {
+        if(preparingChinese.value) return
+        preparingChinese.value = true
+        val app = applicationContext
+        val source = checkNotNull(uri)
+        lifecycleScope.launch {
+            try {
+                // Publish only a complete archive. Reimporting a pack with the same
+                // display name must also refresh RIME's extracted files.
+                val (_, result) = ChinesePreparation.install(app, ChinesePreparation.Source.Dictionary) {
+                    val directory = checkNotNull(app.getExternalFilesDir(null))
+                    val temporary = File.createTempFile("chinese", ".tmp", directory)
+                    try {
+                        checkNotNull(app.contentResolver.openInputStream(source)).use { input ->
+                            temporary.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        ChineseDictionary.validateImport(temporary)
+                        check(temporary.renameTo(File(directory, filename)))
+                    } finally {
+                        temporary.delete()
+                    }
+                    app.dataStore.edit { preferences ->
+                        preferences[ChineseRimeSetup.dictionaryKey] = filename
+                        name?.let { preferences[FileKind.Dictionary.namePreferenceKeyFor("zh")] = it }
+                    }
+                }
+                result.showNotice(app)
+            } catch(e: Exception) {
+                ensureActive()
+                Log.w("ImportResourceActivity", "Could not import Chinese dictionary", e)
+                Toast.makeText(app, R.string.chinese_dictionary_import_failed, Toast.LENGTH_LONG).show()
+            }
+            finish()
+        }
+    }
 
     @Composable
     private fun InnerScreen() = itemBeingImported.value.let { item -> when(item) {
@@ -816,18 +868,15 @@ class ImportResourceActivity : ComponentActivity() {
                 metadata = item.v,
                 onApply = {
                     lifecycleScope.launch {
-                        withContext(Dispatchers.IO) {
+                        val (_, result) = ChinesePreparation.install(
+                            applicationContext, ChinesePreparation.Source.Restore
+                        ) {
                             contentResolver.openInputStream(uri!!)!!.use {
-                                SettingsExporter.loadSettings(
-                                    this@ImportResourceActivity,
-                                    it,
-                                    true
-                                )
+                                SettingsExporter.loadSettings(this@ImportResourceActivity, it, true)
                             }
                         }
-                        withContext(Dispatchers.Main) {
-                            finish()
-                        }
+                        result.showNotice(applicationContext)
+                        finish()
                     }
                 },
                 onCancel = {
@@ -863,6 +912,16 @@ class ImportResourceActivity : ComponentActivity() {
         }
     } }
 
+    @Composable
+    private fun PreparingChinese() {
+        ScrollableList {
+            ScreenTitle(stringResource(R.string.chinese_input_preparing))
+            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        }
+    }
+
     private fun updateContent() {
         setContent {
             themeOption.value?.let { themeOption ->
@@ -875,7 +934,7 @@ class ImportResourceActivity : ComponentActivity() {
                         color = MaterialTheme.colorScheme.background
                     ) {
                         Box(Modifier.safeDrawingPadding()) {
-                            InnerScreen()
+                            if(preparingChinese.value) PreparingChinese() else InnerScreen()
                         }
                     }
                 }

@@ -267,7 +267,13 @@ object ChineseBoshiamy {
     suspend fun importTable(context: Context, uri: Uri): TableInfo = withContext(Dispatchers.IO) {
         pendingImports.update { it + 1 }
         try {
-            tableLock.withLock { importTableLocked(context, uri) }
+            tableLock.withLock {
+                val (info, result) = ChinesePreparation.install(context, ChinesePreparation.Source.BoshiamyTable) {
+                    importTableLocked(context, uri)
+                }
+                withContext(Dispatchers.Main.immediate) { result.showNotice(context) }
+                info
+            }
         } finally {
             pendingImports.update { it - 1 }
         }

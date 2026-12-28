@@ -5,10 +5,15 @@ import java.io.IOException
 import java.security.MessageDigest
 
 /**
- * Collects the changes for one RIME schema. Reading the dictionaries can run on IO, but
- * applying changes stays on Main with history deletion, including across service restarts.
+ * Collects the changes for one RIME schema. A background startup can prepare several
+ * before writing any of them, so the shared list must also include the pending schemas.
  */
-internal class ChineseGeneratedSchemas(private val userDir: File, private val schema: String) {
+internal class ChineseGeneratedSchemas(
+    private val userDir: File,
+    private val schema: String,
+    private val pendingSchemas: Set<String> = emptySet(),
+    private val onlyGeneratedLayouts: Boolean = false
+) {
     private val changes = mutableMapOf<File, ByteArray>()
     private var dictionaryId: String? = null
     private val completed = File(userDir, "build/$schema.futo-deployed")
@@ -30,22 +35,30 @@ internal class ChineseGeneratedSchemas(private val userDir: File, private val sc
         }
     }
 
-    fun addCustomization(contents: String) = add("$schema.custom.yaml", contents.toByteArray())
-
     fun addSchema(definition: String, dictionaryId: String, dictionary: ByteArray) {
         this.dictionaryId = dictionaryId
         add("$schema.schema.yaml", definition.toByteArray())
         add("$dictionaryId.dict.yaml", dictionary)
+    }
 
-        // Only listed schemas get deployed. Include the one we're about to write.
+    fun addCustomization(contents: String) {
+        add("$schema.custom.yaml", contents.toByteArray())
+
+        // A first deployment otherwise compiles the pack's Pinyin and Stroke tables
+        // even if the user only types with Zhuyin or Boshiamy. Preserve older lists
+        // that already included the pack, and restore it when another layout is used.
+        val patch = File(userDir, "default.custom.yaml")
+        if(dictionaryId == null && !patch.isFile) return
+        val generated = listOf(ChineseZhuyin.SchemaId, ChineseBoshiamy.SchemaId).filter { id ->
+            id == schema || id in pendingSchemas || File(userDir, "$id.schema.yaml").isFile
+        }
+        if(generated.isEmpty()) return
+        val includePack = dictionaryId == null || !onlyGeneratedLayouts ||
+                (patch.isFile && patch.readText().contains("schema_list/+:"))
         val list = buildString {
             appendLine("patch:")
-            appendLine("    schema_list/+:")
-            for(id in listOf(ChineseZhuyin.SchemaId, ChineseBoshiamy.SchemaId)) {
-                if(id == schema || File(userDir, "$id.schema.yaml").isFile) {
-                    appendLine("        - schema: $id")
-                }
-            }
+            appendLine(if(includePack) "    schema_list/+:" else "    schema_list:")
+            for(id in generated) appendLine("        - schema: $id")
         }
         add("default.custom.yaml", list.toByteArray())
     }

@@ -38,6 +38,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import org.futo.inputmethod.engine.general.ChinesePreparationJob
 import org.futo.inputmethod.latin.common.Constants
 import org.futo.inputmethod.latin.uix.SettingsKey
 import org.futo.inputmethod.latin.uix.getSetting
@@ -228,6 +229,7 @@ object Subtypes {
         val currentSetting = context.getSettingBlocking(SubtypesSetting)
 
         context.setSettingBlocking(SubtypesSetting.key, currentSetting + setOf(value))
+        if(language.language == "zh") ChinesePreparationJob.schedule(context)
     }
 
     fun getName(inputMethodSubtype: InputMethodSubtype): String {

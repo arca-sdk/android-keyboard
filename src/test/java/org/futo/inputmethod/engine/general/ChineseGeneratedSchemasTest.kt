@@ -1,5 +1,8 @@
 package org.futo.inputmethod.engine.general
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,11 +18,146 @@ class ChineseGeneratedSchemasTest {
     private val boshiamy = ChineseBoshiamy.SchemaId
 
     private fun prepare(
-        schema: String = boshiamy, table: String = "測\ta", settings: String = "settings"
-    ) = ChineseGeneratedSchemas(user, schema).apply {
+        schema: String = boshiamy, table: String = "測\ta", settings: String = "settings",
+        pending: Set<String> = emptySet(), onlyGenerated: Boolean = true
+    ) = ChineseGeneratedSchemas(user, schema, pending, onlyGenerated).apply {
         val dictionary = if(schema == zhuyin) "terra_pinyin" else schema
         addSchema("schema", dictionary, table.toByteArray())
         addCustomization(settings)
+    }
+
+    @Test
+    fun firstStartupCanPrepareBothSchemasBeforeWritingEither() {
+        val pending = setOf(zhuyin, boshiamy)
+        val files = pending.map { prepare(it, pending = pending) }
+        assertTrue(user.listFiles()!!.isEmpty())
+        files.forEach { it.beginDeployment() }
+
+        val list = File(user, "default.custom.yaml")
+        assertEquals(listOf(zhuyin, boshiamy), list.readLines()
+            .filter { it.contains("- schema: ") }.map { it.substringAfter("- schema: ") })
+        val build = folder.newFolder("build")
+        for(name in listOf("default.yaml", "$zhuyin.schema.yaml", "$boshiamy.schema.yaml",
+            "$zhuyin.prism.bin", "$boshiamy.prism.bin", "terra_pinyin.table.bin", "$boshiamy.table.bin")) {
+            File(build, name).writeText("compiled")
+        }
+        // Stopping between the selections must not certify a layout RIME never selected.
+        files.first().recordDeployment()
+        assertTrue(prepare(zhuyin).hasCurrentBuild())
+        assertFalse(prepare(boshiamy).hasCurrentBuild())
+        files.last().recordDeployment()
+        assertTrue(prepare(boshiamy).hasCurrentBuild())
+    }
+
+    private fun config(schema: String) = ChineseRimeSetup.Configuration(
+        schema, learning = false, simplification = false, autocorrect = false,
+        fuzzyMode = emptySet(), boshiamyTableRevision = null
+    )
+
+    @Test(timeout = 5000)
+    fun importWaitsForEverySchemaAndVerifiesItsCompiledFiles() = runBlocking {
+        val pending = setOf(zhuyin, boshiamy)
+        val batch = ChineseRimeSetup.Batch(pending.associate { id ->
+            config(id) to prepare(id, pending = pending).apply { beginDeployment() }
+        }, deploy = true)
+        val build = folder.newFolder("build")
+        for(name in listOf("default.yaml", "$zhuyin.schema.yaml", "$boshiamy.schema.yaml",
+            "$zhuyin.prism.bin", "terra_pinyin.table.bin", "$boshiamy.table.bin")) {
+            File(build, name).writeText("compiled")
+        }
+        val selectingSecond = CompletableDeferred<Unit>()
+        val finishSecond = CompletableDeferred<Unit>()
+        val ready = async {
+            batch.select { schema, cached ->
+                assertFalse(cached)
+                if(schema == boshiamy) {
+                    selectingSecond.complete(Unit)
+                    finishSecond.await()
+                }
+                true
+            }
+        }
+
+        selectingSecond.await()
+        assertFalse(ready.isCompleted)
+        assertTrue(prepare(zhuyin).hasCurrentBuild())
+        assertFalse(prepare(boshiamy).hasCurrentBuild())
+        File(build, "$boshiamy.prism.bin").writeText("compiled")
+        finishSecond.complete(Unit)
+        assertTrue(ready.await())
+        assertTrue(prepare(boshiamy).hasCurrentBuild())
+    }
+
+    @Test(timeout = 5000)
+    fun importRejectsMissingOutputsEvenWhenNativeSelectionSucceeds() = runBlocking {
+        val files = prepare().apply { beginDeployment() }
+        val batch = ChineseRimeSetup.Batch(mapOf(config(boshiamy) to files), deploy = true)
+        val build = folder.newFolder("build")
+        for(name in listOf("default.yaml", "$boshiamy.schema.yaml", "$boshiamy.table.bin")) {
+            File(build, name).writeText("compiled")
+        }
+        assertFalse(batch.select { _, _ -> true })
+        assertFalse(prepare().hasCurrentBuild())
+    }
+
+    @Test(timeout = 5000)
+    fun failedSelectionDoesNotMarkAnImportComplete() = runBlocking {
+        val files = prepare().apply { beginDeployment() }
+        val batch = ChineseRimeSetup.Batch(mapOf(config(boshiamy) to files), deploy = true)
+        val build = folder.newFolder("build")
+        for(name in listOf("default.yaml", "$boshiamy.schema.yaml", "$boshiamy.prism.bin", "$boshiamy.table.bin")) {
+            File(build, name).writeText("compiled")
+        }
+        assertFalse(batch.select { _, _ -> false })
+        assertFalse(prepare().hasCurrentBuild())
+    }
+
+    @Test
+    fun singleLayoutPreloadDoesNotRegisterAnUnusedSchema() {
+        prepare(zhuyin, pending = setOf(zhuyin)).beginDeployment()
+        val list = File(user, "default.custom.yaml").readText()
+        assertTrue(list.contains("schema: $zhuyin"))
+        assertFalse(list.contains("schema: $boshiamy"))
+        assertTrue(list.contains("schema_list:"))
+    }
+
+    @Test
+    fun addingPinyinRestoresPackDefaultsAndKeepsGeneratedSchemas() {
+        prepare(zhuyin).beginDeployment()
+        prepare(boshiamy).beginDeployment()
+        val patch = File(user, "default.custom.yaml")
+        assertTrue(patch.readText().contains("schema_list:"))
+
+        ChineseGeneratedSchemas(user, "luna_pinyin").apply {
+            addCustomization("pinyin settings")
+            beginDeployment()
+        }
+        val list = patch.readText()
+        assertTrue(list.contains("schema_list/+:"))
+        assertTrue(list.contains("schema: $zhuyin"))
+        assertTrue(list.contains("schema: $boshiamy"))
+
+        // Existing installations already include the pack and must keep their cache.
+        assertTrue(patch.setLastModified(1_600_000_000_000L))
+        prepare(zhuyin).beginDeployment()
+        assertEquals(1_600_000_000_000L, patch.lastModified())
+    }
+
+    @Test
+    fun mixedLayoutsRetainTheLanguagePacksSchemasOnFirstStart() {
+        prepare(onlyGenerated = false).beginDeployment()
+        val list = File(user, "default.custom.yaml").readText()
+        assertTrue(list.contains("schema_list/+:"))
+        assertTrue(list.contains("schema: $boshiamy"))
+    }
+
+    @Test
+    fun stockLayoutsDoNotNeedACustomSchemaList() {
+        ChineseGeneratedSchemas(user, "stroke").apply {
+            addCustomization("stroke settings")
+            beginDeployment()
+        }
+        assertFalse(File(user, "default.custom.yaml").exists())
     }
 
     @Test

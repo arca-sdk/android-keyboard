@@ -46,10 +46,9 @@ object LayoutManager {
         }
     }
 
+    @Synchronized
     fun init(context: Context) {
         if(initialized) return
-
-        initialized = true
 
         localeToLayoutsMappings = parseMappings(context, "layouts/mapping.yaml").languages.mapKeys {
             localeFromString(it.key)
@@ -67,6 +66,7 @@ object LayoutManager {
             val keyboard = LazyKeyboard(path)
             keyboard.filename to keyboard
         }
+        initialized = true
     }
 
     private fun ensureInitialized() {
@@ -185,7 +185,7 @@ internal class LazyKeyboard(
     val path: String
 ) {
     val filename = path.split("/").last().split(".yaml").first()
-    var keyboard: Keyboard? = null
+    private var keyboard: Keyboard? = null
 
     private fun load(context: Context): Keyboard = try {
         parseKeyboardYaml(context, path).apply {
@@ -202,7 +202,8 @@ internal class LazyKeyboard(
         parseKeyboardYaml(context, "layouts/Special/error.yaml").apply { id = filename }
     }
 
-    fun get(context: Context): Keyboard {
+    // A background preload and an immediate switch can request the same layout.
+    @Synchronized fun get(context: Context): Keyboard {
         return keyboard ?: run {
             load(context).also {
                 keyboard = it

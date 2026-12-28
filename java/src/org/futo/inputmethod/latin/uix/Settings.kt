@@ -243,7 +243,8 @@ class DataStoreHelper {
     @OptIn(DelicateCoroutinesApi::class)
     companion object {
         private var initialized: Boolean = false
-        private var currentPreferences: Preferences = preferencesOf()
+        @Volatile internal var currentPreferences: Preferences = preferencesOf()
+            private set
 
         @JvmStatic
         fun init(context: Context) {
